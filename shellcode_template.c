@@ -26,6 +26,7 @@
 // =============================================================================
 // Configuration (will be replaced by generator)
 // =============================================================================
+// clang-format off
 
 // ADC multi-channel scan configuration
 #define ADC_CHSELR_MASK     {{ADC_CHSELR_MASK}}
@@ -66,78 +67,79 @@
 
 // Timing
 #define SYSCLK_HZ           {{SYSCLK_HZ}}
+// clang-format on
 
 // Ring buffer size (must be power of 2)
-#define ADC_BUFFER_SIZE     128
+#define ADC_BUFFER_SIZE  128
 
 // =============================================================================
 // ADC Hardware Definitions
 // =============================================================================
 
-#define ADC1_BASE           0x40012400U
-#define ADC_COMMON_BASE     0x40012708U
+#define ADC1_BASE        0x40012400U
+#define ADC_COMMON_BASE  0x40012708U
 
-#define ADC_ISR             (ADC1_BASE + 0x00)
-#define ADC_IER             (ADC1_BASE + 0x04)
-#define ADC_CR              (ADC1_BASE + 0x08)
-#define ADC_CFGR1           (ADC1_BASE + 0x0C)
-#define ADC_CFGR2           (ADC1_BASE + 0x10)
-#define ADC_SMPR            (ADC1_BASE + 0x14)
-#define ADC_CHSELR          (ADC1_BASE + 0x28)
-#define ADC_DR              (ADC1_BASE + 0x40)
-#define ADC_CCR             (ADC_COMMON_BASE + 0x00)
+#define ADC_ISR          (ADC1_BASE + 0x00)
+#define ADC_IER          (ADC1_BASE + 0x04)
+#define ADC_CR           (ADC1_BASE + 0x08)
+#define ADC_CFGR1        (ADC1_BASE + 0x0C)
+#define ADC_CFGR2        (ADC1_BASE + 0x10)
+#define ADC_SMPR         (ADC1_BASE + 0x14)
+#define ADC_CHSELR       (ADC1_BASE + 0x28)
+#define ADC_DR           (ADC1_BASE + 0x40)
+#define ADC_CCR          (ADC_COMMON_BASE + 0x00)
 
-#define ADC_CR_ADEN         (1 << 0)
-#define ADC_CR_ADDIS        (1 << 1)
-#define ADC_CR_ADSTART      (1 << 2)
-#define ADC_CR_ADSTP        (1 << 4)
-#define ADC_CR_ADCAL        (1 << 31)
+#define ADC_CR_ADEN      (1 << 0)
+#define ADC_CR_ADDIS     (1 << 1)
+#define ADC_CR_ADSTART   (1 << 2)
+#define ADC_CR_ADSTP     (1 << 4)
+#define ADC_CR_ADCAL     (1 << 31)
 
-#define ADC_ISR_ADRDY       (1 << 0)
-#define ADC_ISR_EOC         (1 << 2)
-#define ADC_ISR_EOSEQ       (1 << 3)
-#define ADC_ISR_OVR         (1 << 4)
+#define ADC_ISR_ADRDY    (1 << 0)
+#define ADC_ISR_EOC      (1 << 2)
+#define ADC_ISR_EOSEQ    (1 << 3)
+#define ADC_ISR_OVR      (1 << 4)
 
-#define ADC_IER_EOCIE       (1 << 2)   // End of conversion interrupt enable
+#define ADC_IER_EOCIE    (1 << 2) // End of conversion interrupt enable
 
-#define ADC_CFGR1_OVRMOD    (1 << 12)  // Overrun mode: 1=DR overwritten with latest
-#define ADC_CFGR1_CONT      (1 << 13)
-#define ADC_CFGR1_WAIT      (1 << 14)  // Wait mode: no new conv until DR read
+#define ADC_CFGR1_OVRMOD (1 << 12) // Overrun mode: 1=DR overwritten with latest
+#define ADC_CFGR1_CONT   (1 << 13)
+#define ADC_CFGR1_WAIT   (1 << 14) // Wait mode: no new conv until DR read
 
-#define ADC_CCR_VREFEN      (1 << 22)
-#define ADC_CCR_TSEN        (1 << 23)
+#define ADC_CCR_VREFEN   (1 << 22)
+#define ADC_CCR_TSEN     (1 << 23)
 
-#define RCC_APBENR2         (RCC_BASE + 0x40)
-#define RCC_APBENR2_ADCEN   (1 << 20)
+#define RCC_APBENR2      (RCC_BASE + 0x40)
+#define RCC_APBENR2_ADCEN  (1 << 20)
 
 // =============================================================================
 // Timer Hardware Definitions
 // =============================================================================
 
-#define TIM3_BASE           0x40000400U
-#define TIM3_CR1            (TIM3_BASE + 0x00)
-#define TIM3_DIER           (TIM3_BASE + 0x0C)
-#define TIM3_SR             (TIM3_BASE + 0x10)
-#define TIM3_EGR            (TIM3_BASE + 0x14)
-#define TIM3_CNT            (TIM3_BASE + 0x24)
-#define TIM3_PSC            (TIM3_BASE + 0x28)
-#define TIM3_ARR            (TIM3_BASE + 0x2C)
+#define TIM3_BASE          0x40000400U
+#define TIM3_CR1           (TIM3_BASE + 0x00)
+#define TIM3_DIER          (TIM3_BASE + 0x0C)
+#define TIM3_SR            (TIM3_BASE + 0x10)
+#define TIM3_EGR           (TIM3_BASE + 0x14)
+#define TIM3_CNT           (TIM3_BASE + 0x24)
+#define TIM3_PSC           (TIM3_BASE + 0x28)
+#define TIM3_ARR           (TIM3_BASE + 0x2C)
 
-#define TIM_CR1_CEN         (1 << 0)
-#define TIM_EGR_UG          (1 << 0)
-#define TIM_DIER_UIE        (1 << 0)
-#define TIM_SR_UIF          (1 << 0)
+#define TIM_CR1_CEN        (1 << 0)
+#define TIM_EGR_UG         (1 << 0)
+#define TIM_DIER_UIE       (1 << 0)
+#define TIM_SR_UIF         (1 << 0)
 
-#define RCC_APBENR1         (RCC_BASE + 0x3C)
-#define RCC_APBENR1_TIM3EN  (1 << 1)
+#define RCC_APBENR1        (RCC_BASE + 0x3C)
+#define RCC_APBENR1_TIM3EN (1 << 1)
 
 // NVIC
-#define NVIC_ISER           0xE000E100U
-#define TIM3_IRQn           16
-#define ADC_COMP_IRQn       12
+#define NVIC_ISER          0xE000E100U
+#define TIM3_IRQn          16
+#define ADC_COMP_IRQn      12
 
 // GPIO PUPDR (not used for ADC analog input, but kept for reference)
-#define GPIO_PUPDR_OFFSET   0x0C
+#define GPIO_PUPDR_OFFSET  0x0C
 
 // =============================================================================
 // Delay Functions
@@ -145,20 +147,18 @@
 
 static inline void delay_cycles(uint32_t cycles) __attribute__((always_inline));
 static inline void delay_cycles(uint32_t cycles) {
-    __asm__ volatile (
-        ".syntax unified   \n"
-        "1: subs %0, #1    \n"
-        "   bne.n 1b       \n"
-        ".syntax divided   \n"
-        : "+l" (cycles)
-        :
-        : "cc"
-    );
+    __asm__ volatile(".syntax unified   \n"
+                     "1: subs %0, #1    \n"
+                     "   bne.n 1b       \n"
+                     ".syntax divided   \n"
+                     : "+l"(cycles)
+                     :
+                     : "cc");
 }
 
 static inline void delay_ms(uint32_t ms) {
     for (uint32_t i = 0; i < ms; i++) {
-        delay_cycles(8000);  // ~1ms at 24MHz
+        delay_cycles(8000); // ~1ms at 24MHz
     }
 }
 
@@ -168,7 +168,7 @@ static inline void delay_ms(uint32_t ms) {
 
 static inline void iwdg_kick(void) __attribute__((always_inline));
 static inline void iwdg_kick(void) {
-    //REG32(IWDG_KR) = IWDG_KEY_RELOAD;
+    // REG32(IWDG_KR) = IWDG_KEY_RELOAD;
 }
 
 // =============================================================================
@@ -199,11 +199,10 @@ volatile uint16_t adc_range_latest = 0;
 // Legacy state for GPIO range output (still useful for SWD reads)
 volatile uint16_t adc_last_value = 0;
 volatile uint16_t adc_isr_count = 0;
-volatile uint8_t adc_range_state = 0;  // 0=none, 1=low, 2=mid, 3=high
+volatile uint8_t adc_range_state = 0; // 0=none, 1=low, 2=mid, 3=high
 
 // RAM vector table - must be aligned to 256 bytes for 48-entry vector table
-__attribute__((section(".bss"), aligned(256)))
-uint32_t ram_vector_table[48];
+__attribute__((section(".bss"), aligned(256))) uint32_t ram_vector_table[48];
 
 // =============================================================================
 // ADC Functions
@@ -239,16 +238,18 @@ static void __attribute__((noinline)) adc_init(void) {
 
     // Configure external ADC pins as analog (MODER = 11)
     // Generated pin config code is inserted here by the generator
+    // clang-format off
     {{ADC_PIN_CONFIG}}
+    // clang-format on
 
     // Enable internal channels if needed
 #if ADC_USES_VREFINT
     REG32(ADC_CCR) |= ADC_CCR_VREFEN;
-    delay_ms(1);  // VREFINT stabilization
+    delay_ms(1); // VREFINT stabilization
 #endif
 #if ADC_USES_TEMPSENSOR
     REG32(ADC_CCR) |= ADC_CCR_TSEN;
-    delay_ms(2);  // Temp sensor stabilization
+    delay_ms(2); // Temp sensor stabilization
 #endif
 
     // Calibrate ADC (must be disabled)
@@ -269,8 +270,8 @@ static void __attribute__((noinline)) adc_init(void) {
     // With async ADC clock (~14MHz), 71.5+12.5=84 cycles per channel,
     // 4 channels = 336 cycles per scan = ~41.7KHz scan rate, ~10KHz/channel
     REG32(ADC_CFGR1) = ADC_CFGR1_CONT | ADC_CFGR1_WAIT | ADC_CFGR1_OVRMOD;
-    REG32(ADC_CFGR2) = 0;           // Async clock mode
-    REG32(ADC_SMPR) = 0x05;         // 71.5 cycles sampling time
+    REG32(ADC_CFGR2) = 0;   // Async clock mode
+    REG32(ADC_SMPR) = 0x05; // 71.5 cycles sampling time
 
     // Select all channels for scan (hardware converts in ascending order)
     REG32(ADC_CHSELR) = ADC_CHSELR_MASK;
@@ -290,7 +291,7 @@ static void __attribute__((noinline)) adc_init(void) {
 static inline void adc_start(void) {
     // Enable EOC interrupt and start continuous conversions.
     // MUST be called after vector table and NVIC are configured.
-REG32(ADC_IER) = ADC_IER_EOCIE;
+    REG32(ADC_IER) = ADC_IER_EOCIE;
     REG32(ADC_CR) |= ADC_CR_ADSTART;
 }
 
@@ -298,21 +299,25 @@ REG32(ADC_IER) = ADC_IER_EOCIE;
 // GPIO Output Helpers
 // =============================================================================
 
-static inline void gpio_set(uint32_t gpio_base, uint32_t pin, uint32_t active_high) {
-    volatile uint32_t *bsrr = (volatile uint32_t*)(gpio_base + GPIO_BSRR_OFFSET);
+static inline void gpio_set(uint32_t gpio_base, uint32_t pin,
+                            uint32_t active_high) {
+    volatile uint32_t *bsrr =
+        (volatile uint32_t *)(gpio_base + GPIO_BSRR_OFFSET);
     if (active_high) {
-        *bsrr = (1U << pin);             // Set pin HIGH
+        *bsrr = (1U << pin); // Set pin HIGH
     } else {
-        *bsrr = (1U << (pin + 16));      // Set pin LOW
+        *bsrr = (1U << (pin + 16)); // Set pin LOW
     }
 }
 
-static inline void gpio_clear(uint32_t gpio_base, uint32_t pin, uint32_t active_high) {
-    volatile uint32_t *bsrr = (volatile uint32_t*)(gpio_base + GPIO_BSRR_OFFSET);
+static inline void gpio_clear(uint32_t gpio_base, uint32_t pin,
+                              uint32_t active_high) {
+    volatile uint32_t *bsrr =
+        (volatile uint32_t *)(gpio_base + GPIO_BSRR_OFFSET);
     if (active_high) {
-        *bsrr = (1U << (pin + 16));      // Set pin LOW (inactive)
+        *bsrr = (1U << (pin + 16)); // Set pin LOW (inactive)
     } else {
-        *bsrr = (1U << pin);             // Set pin HIGH (inactive)
+        *bsrr = (1U << pin); // Set pin HIGH (inactive)
     }
 }
 
@@ -374,40 +379,41 @@ void TIM3_IRQHandler(void) {
     iwdg_kick();
 
     // Read the range-check channel's latest value, latched by the EOC ISR
-    //uint16_t adc_val = adc_range_latest;
+    // uint16_t adc_val = adc_range_latest;
 
-      // Read the range-check channel's latest value from the ring buffer.
-      // The buffer is written in channel-ascending order within each scan group,
-      // so we look back ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX samples to find
-      // the most recent value for our channel of interest.
-     uint16_t adc_val = 0;
-      if (adc_write_count >= ADC_NUM_CHANNELS) {
-          uint16_t idx, pos;
-          
-          // Lock-free read to ensure consistency if the ADC ISR fires mid-read
-          do {
-              idx = adc_buffer_index;
-              pos = adc_scan_position;
-          } while (idx != adc_buffer_index);
-          
-          // Calculate how far back our desired channel's latest sample is.
-          // If we already passed it in the current incomplete scan group, 
-          // we just look back within this group.
-          // If we haven't reached it yet, we must look back to the previous complete scan.
-          uint16_t offset = (pos > ADC_RANGE_CH_INDEX) ? 
-                            (pos - ADC_RANGE_CH_INDEX) : 
-                            (pos + ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX);
-                            
-          uint16_t target = (idx + ADC_BUFFER_SIZE - offset) % ADC_BUFFER_SIZE;
-          adc_val = adc_buffer[target];
-      }
+    // Read the range-check channel's latest value from the ring buffer.
+    // The buffer is written in channel-ascending order within each scan group,
+    // so we look back ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX samples to find
+    // the most recent value for our channel of interest.
+    uint16_t adc_val = 0;
+    if (adc_write_count >= ADC_NUM_CHANNELS) {
+        uint16_t idx, pos;
+
+        // Lock-free read to ensure consistency if the ADC ISR fires mid-read
+        do {
+            idx = adc_buffer_index;
+            pos = adc_scan_position;
+        } while (idx != adc_buffer_index);
+
+        // Calculate how far back our desired channel's latest sample is.
+        // If we already passed it in the current incomplete scan group,
+        // we just look back within this group.
+        // If we haven't reached it yet, we must look back to the previous
+        // complete scan.
+        uint16_t offset = (pos > ADC_RANGE_CH_INDEX)
+                              ? (pos - ADC_RANGE_CH_INDEX)
+                              : (pos + ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX);
+
+        uint16_t target = (idx + ADC_BUFFER_SIZE - offset) % ADC_BUFFER_SIZE;
+        adc_val = adc_buffer[target];
+    }
     adc_last_value = adc_val;
     adc_isr_count++;
 
     // Determine range and set outputs
     int in_high = (adc_val >= HIGH_RANGE_MIN && adc_val <= HIGH_RANGE_MAX);
-    int in_mid  = (adc_val >= MID_RANGE_MIN  && adc_val <= MID_RANGE_MAX);
-    int in_low  = (adc_val >= LOW_RANGE_MIN  && adc_val <= LOW_RANGE_MAX);
+    int in_mid = (adc_val >= MID_RANGE_MIN && adc_val <= MID_RANGE_MAX);
+    int in_low = (adc_val >= LOW_RANGE_MIN && adc_val <= LOW_RANGE_MAX);
 
     adc_range_state = in_high ? 3 : (in_mid ? 2 : (in_low ? 1 : 0));
 
@@ -433,7 +439,6 @@ void TIM3_IRQHandler(void) {
         gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
     }
 #endif
-
 }
 
 // =============================================================================
@@ -444,7 +449,8 @@ static inline void timer_init_100ms(void) __attribute__((always_inline));
 static inline void timer_init_100ms(void) {
     // Enable TIM3 clock
     REG32(RCC_APBENR1) |= RCC_APBENR1_TIM3EN;
-    for (volatile int i = 0; i < 100; i++);
+    for (volatile int i = 0; i < 100; i++)
+        ;
 
     // PSC = (SYSCLK_HZ / 1000) - 1 -> 1kHz tick rate
     // ARR = 99 -> 100ms period (10Hz)
@@ -479,19 +485,16 @@ static inline void timer_init_100ms(void) {
 // Main Entry Point
 // =============================================================================
 
-__attribute__((naked, noreturn, section(".text.entry")))
-void shellcode_entry(void) {
-    __asm__ volatile (
-        "ldr r0, =0x20001800\n"
-        "mov sp, r0\n"
-        "bl shellcode_main\n"
-        "1: b 1b\n"
-        ::: "r0"
-    );
+__attribute__((naked, noreturn, section(".text.entry"))) void
+shellcode_entry(void) {
+    __asm__ volatile("ldr r0, =0x20001800\n"
+                     "mov sp, r0\n"
+                     "bl shellcode_main\n"
+                     "1: b 1b\n" ::
+                         : "r0");
 }
 
-__attribute__((noreturn))
-void shellcode_main(void) {
+__attribute__((noreturn)) void shellcode_main(void) {
     // Kick watchdog immediately in case flash firmware enabled IWDG
     iwdg_kick();
 
@@ -517,20 +520,21 @@ void shellcode_main(void) {
     rcc_iopenr |= (1U << OUTPUT_LOW_CLOCK_BIT);
 #endif
     REG32(RCC_IOPENR) = rcc_iopenr;
-    for (volatile int i = 0; i < 1000; i++);
+    for (volatile int i = 0; i < 1000; i++)
+        ;
 
     // Configure HIGH_RANGE output pin (MODER = 01 for output)
     volatile uint32_t *moder;
     uint32_t moder_val;
 
-    moder = (volatile uint32_t*)(OUTPUT_HIGH_GPIO_BASE + GPIO_MODER_OFFSET);
+    moder = (volatile uint32_t *)(OUTPUT_HIGH_GPIO_BASE + GPIO_MODER_OFFSET);
     moder_val = *moder;
     moder_val &= ~(3U << (OUTPUT_HIGH_PIN * 2));
     moder_val |= (1U << (OUTPUT_HIGH_PIN * 2));
     *moder = moder_val;
 
     // Configure MID_RANGE output pin
-    moder = (volatile uint32_t*)(OUTPUT_MID_GPIO_BASE + GPIO_MODER_OFFSET);
+    moder = (volatile uint32_t *)(OUTPUT_MID_GPIO_BASE + GPIO_MODER_OFFSET);
     moder_val = *moder;
     moder_val &= ~(3U << (OUTPUT_MID_PIN * 2));
     moder_val |= (1U << (OUTPUT_MID_PIN * 2));
@@ -538,7 +542,7 @@ void shellcode_main(void) {
 
 #if HAS_LOW_RANGE_GPIO
     // Configure LOW_RANGE output pin
-    moder = (volatile uint32_t*)(OUTPUT_LOW_GPIO_BASE + GPIO_MODER_OFFSET);
+    moder = (volatile uint32_t *)(OUTPUT_LOW_GPIO_BASE + GPIO_MODER_OFFSET);
     moder_val = *moder;
     moder_val &= ~(3U << (OUTPUT_LOW_PIN * 2));
     moder_val |= (1U << (OUTPUT_LOW_PIN * 2));
@@ -563,10 +567,10 @@ void shellcode_main(void) {
 
     // Main loop: sleep and wait for interrupts
     while (1) {
-        __asm__ volatile ("wfi");
+        __asm__ volatile("wfi");
     }
 
     while (1) {
-        __asm__ volatile ("nop");
+        __asm__ volatile("nop");
     }
 }
