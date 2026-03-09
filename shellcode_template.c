@@ -1,11 +1,19 @@
 /*
- * ADC Monitor with Timer-based Sampling and GPIO Range Output
+ * ADC Monitor with Ring Buffer, Multi-Channel Scan, and GPIO Range Output
  *
  * Features:
- * - ADC reads voltage on a configurable channel (continuous or single-shot)
- * - Timer interrupt compares ADC value to configurable ranges
- * - Sets HIGH_RANGE, MID_RANGE, or LOW_RANGE GPIO outputs based on voltage
+ * - ADC scans multiple channels in sequence (configurable CHSELR bitmask)
+ * - ADC EOC ISR populates a 128-sample ring buffer (128*u16 = 256B RAM)
+ * - TIM3 ISR (10Hz) reads latest value from buffer for GPIO range output
+ * - Tracks total write count (u32) and current buffer index (u16)
+ * - Supports internal VREFINT (CH11) for VCC derivation
+ * - ADC runs continuous scan (~10KHz per-channel with 4 channels)
  * - WFI sleep between interrupts for power savings
+ *
+ * Ring buffer layout (with N channels per scan group):
+ *   adc_buffer[0..N-1]     = first scan (channels in ascending order)
+ *   adc_buffer[N..2N-1]    = second scan
+ *   ...wraps at 128 samples
  *
  * Ranges (12-bit ADC, 0-4095):
  * - HIGH_RANGE: 3500-4095 (default) -> sets HIGH_RANGE GPIO
@@ -19,12 +27,17 @@
 // Configuration (will be replaced by generator)
 // =============================================================================
 
-// ADC configuration
-#define ADC_CHANNEL         {{ADC_CHANNEL}}
-#define ADC_GPIO_BASE       {{ADC_GPIO_BASE}}
-#define ADC_GPIO_PIN        {{ADC_GPIO_PIN}}
-#define ADC_GPIO_PORT_IDX   {{ADC_GPIO_PORT_IDX}}
-#define ADC_CONTINUOUS      {{ADC_CONTINUOUS}}
+// ADC multi-channel scan configuration
+#define ADC_CHSELR_MASK     {{ADC_CHSELR_MASK}}
+#define ADC_NUM_CHANNELS    {{ADC_NUM_CHANNELS}}
+
+// Which channel's data to use for GPIO range comparison
+// (index within each scan group, 0-based, in channel-ascending order)
+#define ADC_RANGE_CH_INDEX  {{ADC_RANGE_CH_INDEX}}
+
+// Internal channel enables
+#define ADC_USES_VREFINT    {{ADC_USES_VREFINT}}
+#define ADC_USES_TEMPSENSOR {{ADC_USES_TEMPSENSOR}}
 
 // Output GPIOs
 #define OUTPUT_HIGH_GPIO_BASE   {{OUTPUT_HIGH_GPIO_BASE}}
@@ -54,6 +67,9 @@
 // Timing
 #define SYSCLK_HZ           {{SYSCLK_HZ}}
 
+// Ring buffer size (must be power of 2)
+#define ADC_BUFFER_SIZE     128
+
 // =============================================================================
 // ADC Hardware Definitions
 // =============================================================================
@@ -79,10 +95,14 @@
 
 #define ADC_ISR_ADRDY       (1 << 0)
 #define ADC_ISR_EOC         (1 << 2)
+#define ADC_ISR_EOSEQ       (1 << 3)
 #define ADC_ISR_OVR         (1 << 4)
+
+#define ADC_IER_EOCIE       (1 << 2)   // End of conversion interrupt enable
 
 #define ADC_CFGR1_OVRMOD    (1 << 12)  // Overrun mode: 1=DR overwritten with latest
 #define ADC_CFGR1_CONT      (1 << 13)
+#define ADC_CFGR1_WAIT      (1 << 14)  // Wait mode: no new conv until DR read
 
 #define ADC_CCR_VREFEN      (1 << 22)
 #define ADC_CCR_TSEN        (1 << 23)
@@ -114,6 +134,7 @@
 // NVIC
 #define NVIC_ISER           0xE000E100U
 #define TIM3_IRQn           16
+#define ADC_COMP_IRQn       12
 
 // GPIO PUPDR (not used for ADC analog input, but kept for reference)
 #define GPIO_PUPDR_OFFSET   0x0C
@@ -147,13 +168,35 @@ static inline void delay_ms(uint32_t ms) {
 
 static inline void iwdg_kick(void) __attribute__((always_inline));
 static inline void iwdg_kick(void) {
-    REG32(IWDG_KR) = IWDG_KEY_RELOAD;
+    //REG32(IWDG_KR) = IWDG_KEY_RELOAD;
 }
 
 // =============================================================================
-// Global State
+// Global State (all readable via SWD by host)
 // =============================================================================
 
+// 128-sample ring buffer (256 bytes RAM)
+volatile uint16_t adc_buffer[ADC_BUFFER_SIZE];
+
+// Current write position in ring buffer
+volatile uint16_t adc_buffer_index = 0;
+
+// Total number of samples written since boot
+volatile uint32_t adc_write_count = 0;
+
+// Overrun counter
+volatile uint16_t adc_overrun_count = 0;
+
+// Position within current scan group (0..ADC_NUM_CHANNELS-1)
+// Reset to 0 on EOSEQ. Used to track which channel each EOC corresponds to.
+volatile uint16_t adc_scan_position = 0;
+
+// Dedicated slot holding the most recent range-check channel value.
+// Updated by the EOC ISR whenever it sees the range-check channel,
+// so TIM3 can just read this directly without buffer arithmetic.
+volatile uint16_t adc_range_latest = 0;
+
+// Legacy state for GPIO range output (still useful for SWD reads)
 volatile uint16_t adc_last_value = 0;
 volatile uint16_t adc_isr_count = 0;
 volatile uint8_t adc_range_state = 0;  // 0=none, 1=low, 2=mid, 3=high
@@ -190,40 +233,50 @@ static void __attribute__((noinline)) adc_init(void) {
     delay_ms(1);
 
     // Force disable for clean state
+    iwdg_kick();
     adc_force_disable();
+    iwdg_kick();
 
-    // Configure ADC pin as analog (MODER = 11)
-    // Enable GPIO clock for the ADC pin's port
-    REG32(RCC_IOPENR) |= (1U << ADC_GPIO_PORT_IDX);
-    delay_cycles(1000);
+    // Configure external ADC pins as analog (MODER = 11)
+    // Generated pin config code is inserted here by the generator
+    {{ADC_PIN_CONFIG}}
 
-    volatile uint32_t *moder = (volatile uint32_t*)(ADC_GPIO_BASE + GPIO_MODER_OFFSET);
-    uint32_t moder_val = *moder;
-    moder_val &= ~(3U << (ADC_GPIO_PIN * 2));
-    moder_val |= (3U << (ADC_GPIO_PIN * 2));  // Analog mode
-    *moder = moder_val;
+    // Enable internal channels if needed
+#if ADC_USES_VREFINT
+    REG32(ADC_CCR) |= ADC_CCR_VREFEN;
+    delay_ms(1);  // VREFINT stabilization
+#endif
+#if ADC_USES_TEMPSENSOR
+    REG32(ADC_CCR) |= ADC_CCR_TSEN;
+    delay_ms(2);  // Temp sensor stabilization
+#endif
 
     // Calibrate ADC (must be disabled)
+    iwdg_kick();
     REG32(ADC_CR) = ADC_CR_ADCAL;
     uint32_t timeout = 10000;
     while ((REG32(ADC_CR) & ADC_CR_ADCAL) && timeout--)
         delay_cycles(100);
     delay_ms(1);
+    iwdg_kick();
 
-    // Configure ADC
-#if ADC_CONTINUOUS
-    // 12-bit, continuous, right-aligned, overwrite DR on overrun
-    REG32(ADC_CFGR1) = ADC_CFGR1_CONT | ADC_CFGR1_OVRMOD;
-#else
-    REG32(ADC_CFGR1) = 0;  // 12-bit, single-shot, right-aligned
-#endif
+    // Configure ADC:
+    // - Continuous mode: auto-restarts scan sequence after all channels done
+    // - WAIT mode: hardware won't start next conversion until DR is read
+    //   (prevents overrun - EOC ISR must read DR before next conversion)
+    // - OVRMOD: if overrun occurs anyway, DR gets latest value
+    //
+    // With async ADC clock (~14MHz), 71.5+12.5=84 cycles per channel,
+    // 4 channels = 336 cycles per scan = ~41.7KHz scan rate, ~10KHz/channel
+    REG32(ADC_CFGR1) = ADC_CFGR1_CONT | ADC_CFGR1_WAIT | ADC_CFGR1_OVRMOD;
     REG32(ADC_CFGR2) = 0;           // Async clock mode
-    REG32(ADC_SMPR) = 0x07;         // 239.5 cycles sampling time
+    REG32(ADC_SMPR) = 0x05;         // 71.5 cycles sampling time
 
-    // Select channel
-    REG32(ADC_CHSELR) = (1 << ADC_CHANNEL);
+    // Select all channels for scan (hardware converts in ascending order)
+    REG32(ADC_CHSELR) = ADC_CHSELR_MASK;
 
-    // Enable ADC
+    // Enable ADC (but do NOT enable interrupts or start conversions yet -
+    // vector table and NVIC must be set up first by caller)
     REG32(ADC_ISR) = ADC_ISR_ADRDY;
     REG32(ADC_CR) = ADC_CR_ADEN;
 
@@ -232,36 +285,13 @@ static void __attribute__((noinline)) adc_init(void) {
     while (!(REG32(ADC_ISR) & ADC_ISR_ADRDY) && timeout--)
         delay_cycles(100);
     delay_ms(1);
-
-    // Start conversions
-    REG32(ADC_CR) |= ADC_CR_ADSTART;
-
-    // Wait for first conversion to complete before enabling timer
-    timeout = 100000;
-    while (!(REG32(ADC_ISR) & ADC_ISR_EOC) && timeout--)
-        delay_cycles(10);
-
-    // Read and discard first result to clear EOC
-    (void)(REG32(ADC_DR));
 }
 
-static inline uint16_t adc_read(void) {
-    // Clear overrun flag if set (continuous mode generates overruns between reads)
-    if (REG32(ADC_ISR) & ADC_ISR_OVR)
-        REG32(ADC_ISR) = ADC_ISR_OVR;
-
-    // Wait for End of Conversion
-    uint32_t timeout = 100000;
-    while (!(REG32(ADC_ISR) & ADC_ISR_EOC) && timeout--)
-        delay_cycles(10);
-    uint16_t val = REG32(ADC_DR) & 0x0FFF;
-
-#if !ADC_CONTINUOUS
-    // In single-shot mode, start next conversion for the next read
+static inline void adc_start(void) {
+    // Enable EOC interrupt and start continuous conversions.
+    // MUST be called after vector table and NVIC are configured.
+REG32(ADC_IER) = ADC_IER_EOCIE;
     REG32(ADC_CR) |= ADC_CR_ADSTART;
-#endif
-
-    return val;
 }
 
 // =============================================================================
@@ -287,7 +317,52 @@ static inline void gpio_clear(uint32_t gpio_base, uint32_t pin, uint32_t active_
 }
 
 // =============================================================================
-// TIM3 Interrupt Handler
+// ADC End-Of-Conversion Interrupt Handler
+// =============================================================================
+
+void ADC_COMP_IRQHandler(void) __attribute__((interrupt, used));
+void ADC_COMP_IRQHandler(void) {
+    uint32_t isr = REG32(ADC_ISR);
+
+    // Check for overrun
+    if (isr & ADC_ISR_OVR) {
+        REG32(ADC_ISR) = ADC_ISR_OVR;
+        adc_overrun_count++;
+    }
+
+    // EOC: read DR (clears EOC flag) and store in ring buffer.
+    // Must handle EOC BEFORE EOSEQ, because on the last channel of a group
+    // both flags fire simultaneously - we need to process this sample with
+    // the current scan_position, THEN reset for the next group.
+    if (isr & ADC_ISR_EOC) {
+        uint16_t val = REG32(ADC_DR) & 0x0FFF;
+
+        // Store in ring buffer
+        uint16_t idx = adc_buffer_index;
+        adc_buffer[idx] = val;
+        idx++;
+        if (idx >= ADC_BUFFER_SIZE)
+            idx = 0;
+        adc_buffer_index = idx;
+        adc_write_count++;
+
+        // If this is the range-check channel, latch its value
+        if (adc_scan_position == ADC_RANGE_CH_INDEX)
+            adc_range_latest = val;
+
+        adc_scan_position++;
+    }
+
+    // EOSEQ: end of full scan sequence - reset position for next group.
+    // Checked AFTER EOC so the last channel's sample uses the correct position.
+    if (isr & ADC_ISR_EOSEQ) {
+        REG32(ADC_ISR) = ADC_ISR_EOSEQ;
+        adc_scan_position = 0;
+    }
+}
+
+// =============================================================================
+// TIM3 Interrupt Handler (10Hz) - GPIO range output from ring buffer
 // =============================================================================
 
 void TIM3_IRQHandler(void) __attribute__((interrupt, used));
@@ -298,8 +373,34 @@ void TIM3_IRQHandler(void) {
     // Kick watchdog
     iwdg_kick();
 
-    // Read ADC value
-    uint16_t adc_val = adc_read();
+    // Read the range-check channel's latest value, latched by the EOC ISR
+    //uint16_t adc_val = adc_range_latest;
+
+      // Read the range-check channel's latest value from the ring buffer.
+      // The buffer is written in channel-ascending order within each scan group,
+      // so we look back ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX samples to find
+      // the most recent value for our channel of interest.
+     uint16_t adc_val = 0;
+      if (adc_write_count >= ADC_NUM_CHANNELS) {
+          uint16_t idx, pos;
+          
+          // Lock-free read to ensure consistency if the ADC ISR fires mid-read
+          do {
+              idx = adc_buffer_index;
+              pos = adc_scan_position;
+          } while (idx != adc_buffer_index);
+          
+          // Calculate how far back our desired channel's latest sample is.
+          // If we already passed it in the current incomplete scan group, 
+          // we just look back within this group.
+          // If we haven't reached it yet, we must look back to the previous complete scan.
+          uint16_t offset = (pos > ADC_RANGE_CH_INDEX) ? 
+                            (pos - ADC_RANGE_CH_INDEX) : 
+                            (pos + ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX);
+                            
+          uint16_t target = (idx + ADC_BUFFER_SIZE - offset) % ADC_BUFFER_SIZE;
+          adc_val = adc_buffer[target];
+      }
     adc_last_value = adc_val;
     adc_isr_count++;
 
@@ -332,6 +433,7 @@ void TIM3_IRQHandler(void) {
         gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
     }
 #endif
+
 }
 
 // =============================================================================
@@ -345,7 +447,7 @@ static inline void timer_init_100ms(void) {
     for (volatile int i = 0; i < 100; i++);
 
     // PSC = (SYSCLK_HZ / 1000) - 1 -> 1kHz tick rate
-    // ARR = 99 -> 100ms period
+    // ARR = 99 -> 100ms period (10Hz)
     REG32(TIM3_PSC) = (SYSCLK_HZ / 1000) - 1;
     REG32(TIM3_ARR) = 99;
 
@@ -363,12 +465,13 @@ static inline void timer_init_100ms(void) {
         ram_vector_table[i] = current_vectors[i];
     }
     ram_vector_table[16 + TIM3_IRQn] = (uint32_t)TIM3_IRQHandler;
+    ram_vector_table[16 + ADC_COMP_IRQn] = (uint32_t)ADC_COMP_IRQHandler;
     REG32(SCB_VTOR) = (uint32_t)ram_vector_table;
 
-    // Enable TIM3 interrupt in NVIC
-    REG32(NVIC_ISER) = (1U << TIM3_IRQn);
+    // Enable both TIM3 and ADC interrupts in NVIC
+    REG32(NVIC_ISER) = (1U << TIM3_IRQn) | (1U << ADC_COMP_IRQn);
 
-    // Start timer
+    // Start timer (ADC already free-running; TIM3 just does GPIO + watchdog)
     REG32(TIM3_CR1) = TIM_CR1_CEN;
 }
 
@@ -379,7 +482,7 @@ static inline void timer_init_100ms(void) {
 __attribute__((naked, noreturn, section(".text.entry")))
 void shellcode_entry(void) {
     __asm__ volatile (
-        "ldr r0, =0x20001000\n"
+        "ldr r0, =0x20001800\n"
         "mov sp, r0\n"
         "bl shellcode_main\n"
         "1: b 1b\n"
@@ -389,6 +492,23 @@ void shellcode_entry(void) {
 
 __attribute__((noreturn))
 void shellcode_main(void) {
+    // Kick watchdog immediately in case flash firmware enabled IWDG
+    iwdg_kick();
+
+    // Zero BSS manually - no C runtime to do it for us in shellcode.
+    // Critical: adc_buffer_index could be garbage and cause out-of-bounds
+    // writes in the ADC ISR, hard-faulting the CPU.
+    adc_buffer_index = 0;
+    adc_write_count = 0;
+    adc_overrun_count = 0;
+    adc_scan_position = 0;
+    adc_range_latest = 0;
+    adc_last_value = 0;
+    adc_isr_count = 0;
+    adc_range_state = 0;
+    for (int i = 0; i < ADC_BUFFER_SIZE; i++)
+        adc_buffer[i] = 0;
+
     // Enable GPIO clocks for all output ports
     uint32_t rcc_iopenr = REG32(RCC_IOPENR);
     rcc_iopenr |= (1U << OUTPUT_HIGH_CLOCK_BIT);
@@ -432,11 +552,14 @@ void shellcode_main(void) {
     gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
 #endif
 
-    // Initialize ADC
+    // Initialize ADC (configures but doesn't start conversions yet)
     adc_init();
 
-    // Initialize timer for 100ms interrupts
+    // Initialize timer + vector table + NVIC (must be before ADC starts)
     timer_init_100ms();
+
+    // Now safe to start ADC - vector table and NVIC are ready
+    adc_start();
 
     // Main loop: sleep and wait for interrupts
     while (1) {

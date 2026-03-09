@@ -42,6 +42,12 @@ Examples:
         help='Enable verbose output (default: True)'
     )
 
+    parser.add_argument(
+        '--resume',
+        action='store_true',
+        help='Resume MCU execution after injecting (detach cleanly)'
+    )
+
     args = parser.parse_args()
 
     # Check if file exists
@@ -60,7 +66,11 @@ Examples:
     try:
         with PY32F003(verbose=args.verbose, device=args.device) as mcu:
             mcu.inject_and_run_shellcode(shellcode)
-            print("\n✓ Done! Watch the LEDs")
+            if args.resume:
+                mcu.resume()
+                print("\n✓ Done! MCU resumed")
+            else:
+                print("\n✓ Done! Watch the LEDs")
             return 0
     except Exception as e:
         print(f"Error: {e}")

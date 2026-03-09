@@ -881,6 +881,7 @@ class PY32F003:
         Resume CPU execution
         """
         self.rsp.send(b'c')
+        self._closed = True
 
     def read_pc(self):
         """
@@ -1034,7 +1035,7 @@ class PY32F003:
         """
         self.write_u32(self.AIRCR, self.AIRCR_VECTKEY | self.AIRCR_SYSRESETREQ)
 
-    def inject_and_run_shellcode(self, shellcode, ram_address=0x20000A00):
+    def inject_and_run_shellcode(self, shellcode, ram_address=0x20000A00, do_resume=False):
         """
         Inject shellcode into RAM and execute by setting PC
 
@@ -1044,7 +1045,7 @@ class PY32F003:
         3. Writes shellcode to RAM
         4. Verifies the write
         5. Sets PC to the shellcode entry point (with Thumb bit set)
-        6. Resumes execution
+        6. Optional: Resumes execution
 
         Args:
             shellcode: Binary shellcode to inject (bytes)
@@ -1115,15 +1116,15 @@ class PY32F003:
         print()
 
         # Resume
-        print("[5] Resuming CPU...")
-        self.resume()
-        print("    ✓ Shellcode is now executing!")
-        print()
-
-        print("="*70)
-        print("✓ Execution Started")
-        print("="*70)
-        print()
+        if do_resume:
+            print("[5] Resuming CPU...")
+            self.resume()
+            print("    ✓ Shellcode is now executing!")
+            print()
+            print("="*70)
+            print("✓ Execution Started")
+            print("="*70)
+            print()
 
     # ========================================================================
     # GPIO Operations

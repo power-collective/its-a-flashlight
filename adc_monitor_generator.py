@@ -3,13 +3,13 @@
 ADC Monitor Code Generator for PY32F030
 
 Generates ARM Thumb shellcode that:
-1. Initializes ADC on a configurable channel (continuous or single-shot)
-2. Sets up a timer interrupt every 100ms
-3. In the interrupt handler, reads the ADC value and compares it to
-   configurable voltage ranges
-4. Sets HIGH_RANGE, MID_RANGE, or LOW_RANGE GPIO outputs based on which
-   range the ADC value falls into
+1. Initializes ADC in continuous multi-channel scan mode (~10KHz/channel)
+2. ADC EOC ISR populates a 128-sample ring buffer (256 bytes RAM)
+3. TIM3 ISR (10Hz) reads latest value from buffer for GPIO range output
+4. Supports internal VREFINT (CH11) for VCC derivation
 5. Sleeps CPU with WFI between interrupts for power efficiency
+
+Default channels: CH2 (switch), CH8 (output 1), CH9 (output 2), CH11 (VREFINT)
 
 Default ranges (12-bit ADC, 0-4095):
   HIGH: 3500-4095  (near VBUS / full scale)
@@ -30,7 +30,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 # Import PY32F003 class for hardware constants and utilities
 from pyrsp_py32f003 import PY32F003
@@ -61,8 +61,14 @@ ADC_CHANNEL_MAP = {
     8: ('B', 0),
     9: ('B', 1),
     # 10: reserved
-    # 11: temp sensor (internal)
-    # 12: VREFINT (internal)
+    # 11: Temperature sensor (internal, needs TSEN in ADC_CCR)
+    # 12: VREFINT 1.2V (internal, needs VREFEN in ADC_CCR)
+}
+
+# Internal channels (no GPIO pin needed)
+INTERNAL_CHANNELS = {
+    11: 'TEMPSENSOR',  # Internal temperature sensor (ADC_CCR_TSEN)
+    12: 'VREFINT',     # Internal 1.2V voltage reference (ADC_CCR_VREFEN)
 }
 
 
@@ -77,11 +83,56 @@ def parse_pin_spec(spec: str) -> Tuple[str, int]:
     return (port, pin)
 
 
+def channel_name(ch: int) -> str:
+    """Human-readable name for an ADC channel."""
+    if ch in ADC_CHANNEL_MAP:
+        port, pin = ADC_CHANNEL_MAP[ch]
+        return f"CH{ch} (P{port}{pin})"
+    if ch in INTERNAL_CHANNELS:
+        return f"CH{ch} ({INTERNAL_CHANNELS[ch]})"
+    return f"CH{ch}"
+
+
 # =============================================================================
 # C Code Generator
 # =============================================================================
 
-def generate_c_code(adc_channel: int, adc_port: str, adc_pin: int,
+def generate_adc_pin_config_code(channels: List[int]) -> str:
+    """Generate C code to configure external ADC pins as analog mode."""
+    lines = []
+    # Collect external pins grouped by port for efficiency
+    ports_needed = set()
+    pins_by_port = {}
+    for ch in channels:
+        if ch in ADC_CHANNEL_MAP:
+            port, pin = ADC_CHANNEL_MAP[ch]
+            ports_needed.add(port)
+            pins_by_port.setdefault(port, []).append(pin)
+
+    if not ports_needed:
+        return "// No external ADC pins to configure"
+
+    # Enable GPIO clocks
+    clock_bits = ' | '.join(f'(1U << {ord(p) - ord("A")})' for p in sorted(ports_needed))
+    lines.append(f"    REG32(RCC_IOPENR) |= {clock_bits};")
+    lines.append("    delay_cycles(1000);")
+
+    # Configure pins as analog (MODER = 11)
+    for port in sorted(pins_by_port.keys()):
+        gpio_base = f'0x{GPIO_BASES[port]:08X}U'
+        lines.append(f"    {{")
+        lines.append(f"        volatile uint32_t *moder = (volatile uint32_t*)({gpio_base} + GPIO_MODER_OFFSET);")
+        lines.append(f"        uint32_t moder_val = *moder;")
+        for pin in pins_by_port[port]:
+            lines.append(f"        moder_val |= (3U << ({pin} * 2));  // P{port}{pin} analog")
+        lines.append(f"        *moder = moder_val;")
+        lines.append(f"    }}")
+
+    return '\n'.join(lines)
+
+
+def generate_c_code(channels: List[int],
+                    range_channel: int,
                     output_high_port: str, output_high_pin: int, output_high_active: int,
                     output_mid_port: str, output_mid_pin: int, output_mid_active: int,
                     output_low_port: Optional[str], output_low_pin: Optional[int],
@@ -89,7 +140,6 @@ def generate_c_code(adc_channel: int, adc_port: str, adc_pin: int,
                     high_range: Tuple[int, int],
                     mid_range: Tuple[int, int],
                     low_range: Tuple[int, int],
-                    adc_continuous: bool,
                     sysclk_hz: int) -> str:
     """Generate C code for ADC monitor shellcode from template."""
 
@@ -99,12 +149,36 @@ def generate_c_code(adc_channel: int, adc_port: str, adc_pin: int,
 
     has_low = output_low_port is not None
 
+    # Build CHSELR bitmask
+    chselr_mask = 0
+    for ch in channels:
+        chselr_mask |= (1 << ch)
+
+    # Channels are scanned in ascending order by hardware
+    sorted_channels = sorted(channels)
+    num_channels = len(sorted_channels)
+
+    # Find the index of the range-check channel within the sorted scan order
+    range_ch_index = sorted_channels.index(range_channel)
+
+    # Check for internal channels
+    uses_vrefint = 12 in channels      # CH12 = VREFINT, needs ADC_CCR_VREFEN
+    uses_tempsensor = 11 in channels   # CH11 = temp sensor, needs ADC_CCR_TSEN
+
+    # Count external pins
+    num_ext_pins = sum(1 for ch in channels if ch in ADC_CHANNEL_MAP)
+
+    # Generate pin configuration C code
+    pin_config_code = generate_adc_pin_config_code(channels)
+
     replacements = {
-        '{{ADC_CHANNEL}}': str(adc_channel),
-        '{{ADC_GPIO_BASE}}': f'0x{GPIO_BASES[adc_port]:08X}U',
-        '{{ADC_GPIO_PIN}}': str(adc_pin),
-        '{{ADC_GPIO_PORT_IDX}}': str(ord(adc_port) - ord('A')),
-        '{{ADC_CONTINUOUS}}': '1' if adc_continuous else '0',
+        '{{ADC_CHSELR_MASK}}': f'0x{chselr_mask:04X}U',
+        '{{ADC_NUM_CHANNELS}}': str(num_channels),
+        '{{ADC_RANGE_CH_INDEX}}': str(range_ch_index),
+        '{{ADC_USES_VREFINT}}': '1' if uses_vrefint else '0',
+        '{{ADC_USES_TEMPSENSOR}}': '1' if uses_tempsensor else '0',
+        '{{ADC_NUM_EXT_PINS}}': str(num_ext_pins),
+        '{{ADC_PIN_CONFIG}}': pin_config_code,
 
         '{{OUTPUT_HIGH_GPIO_BASE}}': f'0x{GPIO_BASES[output_high_port]:08X}U',
         '{{OUTPUT_HIGH_PIN}}': str(output_high_pin),
@@ -219,6 +293,7 @@ def compile_shellcode(c_code: str, linker_script: str,
             '-mcpu=cortex-m0plus',
             '-mthumb',
             '-O2',
+            '-g',
             '-ffunction-sections',
             '-fdata-sections',
             '-nostdlib',
@@ -277,7 +352,8 @@ def compile_shellcode(c_code: str, linker_script: str,
 # Main Generator Function
 # =============================================================================
 
-def generate_adc_monitor_shellcode(adc_channel: int = 2,
+def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
+                                    range_channel: int = 2,
                                     output_high_pin: str = "PA11",
                                     output_mid_pin: str = "PB3",
                                     output_low_pin: Optional[str] = "PA15",
@@ -287,15 +363,17 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
                                     output_high_active: int = 0,
                                     output_mid_active: int = 0,
                                     output_low_active: int = 0,
-                                    adc_continuous: bool = True,
                                     ram_address: int = 0x20000A00,
                                     sysclk_hz: int = DEFAULT_SYSCLK_HZ,
                                     save_output: Optional[str] = None) -> bytes:
     """
-    Generate ADC monitor shellcode.
+    Generate ADC monitor shellcode with multi-channel scan and ring buffer.
 
     Args:
-        adc_channel: ADC channel number (0-9 for external, 11=temp, 12=vref)
+        adc_channels: List of ADC channel numbers to scan.
+            External: 0-9 (GPIO pins), Internal: 11 (VREFINT).
+            Default: [2, 8, 9, 12] (switch + outputs + vref)
+        range_channel: Which channel to use for GPIO range comparison (default: 2)
         output_high_pin: GPIO for HIGH_RANGE indicator (e.g., "PA11")
         output_mid_pin: GPIO for MID_RANGE indicator (e.g., "PB3")
         output_low_pin: GPIO for LOW_RANGE indicator (e.g., "PA15"), None to disable
@@ -305,7 +383,6 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
         output_high_active: 1 = active high, 0 = active low for HIGH_RANGE pin
         output_mid_active: 1 = active high, 0 = active low for MID_RANGE pin
         output_low_active: 1 = active high, 0 = active low for LOW_RANGE pin
-        adc_continuous: True for continuous ADC, False for single-shot on timer
         ram_address: Target RAM address
         sysclk_hz: System clock in Hz
         save_output: Optional directory to save build artifacts
@@ -314,11 +391,21 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
         Shellcode as bytes
     """
 
-    # Resolve ADC channel to GPIO pin
-    if adc_channel in ADC_CHANNEL_MAP:
-        adc_port, adc_pin = ADC_CHANNEL_MAP[adc_channel]
-    else:
-        raise ValueError(f"ADC channel {adc_channel} is not an external channel (0-9)")
+    if adc_channels is None:
+        adc_channels = [2, 8, 9, 12]  # Default: switch, output1, output2, VREFINT
+
+    # Validate channels
+    for ch in adc_channels:
+        if ch not in ADC_CHANNEL_MAP and ch not in INTERNAL_CHANNELS:
+            raise ValueError(
+                f"ADC channel {ch} is not supported. "
+                f"External: 0-9, Internal: {list(INTERNAL_CHANNELS.keys())}"
+            )
+
+    if range_channel not in adc_channels:
+        raise ValueError(
+            f"Range channel {range_channel} must be in the channel list {adc_channels}"
+        )
 
     # Parse output pin specs
     oh_port, oh_pin = parse_pin_spec(output_high_pin)
@@ -328,24 +415,29 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
     if output_low_pin is not None:
         ol_port, ol_pin = parse_pin_spec(output_low_pin)
 
-    adc_pin_name = f"P{adc_port}{adc_pin}"
     oh_name = f"P{oh_port}{oh_pin}"
     om_name = f"P{om_port}{om_pin}"
     ol_name = f"P{ol_port}{ol_pin}" if ol_port else "None"
 
+    sorted_channels = sorted(adc_channels)
+
     print("\n" + "=" * 70)
-    print("ADC Monitor Shellcode Generator")
+    print("ADC Monitor Shellcode Generator (Multi-Channel Ring Buffer)")
     print("=" * 70)
     print()
     print(f"Configuration:")
-    print(f"  ADC channel: {adc_channel} ({adc_pin_name})")
-    print(f"  ADC mode: {'continuous' if adc_continuous else 'single-shot (timer-triggered)'}")
+    print(f"  ADC channels: {', '.join(channel_name(ch) for ch in sorted_channels)}")
+    print(f"  Range-check channel: {channel_name(range_channel)}")
+    print(f"  Ring buffer: 128 samples x 16-bit = 256 bytes")
+    print(f"  ADC mode: continuous scan (~10KHz per channel with {len(adc_channels)} channels)")
+    print(f"  GPIO update rate: 10 Hz (TIM3 100ms period)")
     print(f"  HIGH_RANGE output: {oh_name} (active {'high' if output_high_active else 'low'})")
     print(f"  MID_RANGE output:  {om_name} (active {'high' if output_mid_active else 'low'})")
     print(f"  LOW_RANGE output:  {ol_name}{' (active ' + ('high' if output_low_active else 'low') + ')' if ol_port else ''}")
-    print(f"  Sampling rate: 10 Hz (100ms timer)")
     print(f"  RAM address: 0x{ram_address:08X}")
     print(f"  System clock: {sysclk_hz / 1e6:.1f} MHz")
+    if 12 in adc_channels:
+        print(f"  VREFINT enabled: VCC can be derived from CH12 readings")
     print()
     print(f"Ranges (12-bit ADC, 0-4095):")
     print(f"  HIGH: {high_range[0]}-{high_range[1]}")
@@ -356,12 +448,12 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
     # Generate C code
     print("Generating C code...")
     c_code = generate_c_code(
-        adc_channel, adc_port, adc_pin,
+        adc_channels, range_channel,
         oh_port, oh_pin, output_high_active,
         om_port, om_pin, output_mid_active,
         ol_port, ol_pin, output_low_active,
         high_range, mid_range, low_range,
-        adc_continuous, sysclk_hz
+        sysclk_hz
     )
     print("  C code generated")
     print()
@@ -383,6 +475,12 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
     print(f"Size: {len(shellcode)} bytes")
     print(f"Target: 0x{ram_address:08X}")
     print()
+    num_ch = len(sorted_channels)
+    print(f"Scan group ({num_ch} channels, ascending order):")
+    for i, ch in enumerate(sorted_channels):
+        marker = " <-- range check" if ch == range_channel else ""
+        print(f"  [{i}] {channel_name(ch)}{marker}")
+    print()
     print("Detection Logic:")
     print(f"  ADC {high_range[0]}-{high_range[1]} -> {oh_name} active")
     print(f"  ADC {mid_range[0]}-{mid_range[1]} -> {om_name} active")
@@ -390,6 +488,14 @@ def generate_adc_monitor_shellcode(adc_channel: int = 2,
         print(f"  ADC {low_range[0]}-{low_range[1]} -> {ol_name} active")
     else:
         print(f"  ADC {low_range[0]}-{low_range[1]} -> (no GPIO)")
+    print()
+    print("SWD-readable state:")
+    print("  adc_buffer[128]   - ring buffer of raw 12-bit ADC samples")
+    print("  adc_buffer_index  - current write position (u16)")
+    print("  adc_write_count   - total samples since boot (u32)")
+    print("  adc_overrun_count - ADC overrun events (u16)")
+    print("  adc_last_value    - last range-checked value (u16)")
+    print("  adc_range_state   - current range (0=none,1=low,2=mid,3=high)")
     print()
 
     return shellcode
@@ -416,6 +522,11 @@ def parse_range(s: str) -> Tuple[int, int]:
     return (int(parts[0]), int(parts[1]))
 
 
+def parse_channel_list(s: str) -> List[int]:
+    """Parse a comma-separated channel list like '2,8,9,12'."""
+    return [int(x.strip()) for x in s.split(',')]
+
+
 def main():
     import argparse
 
@@ -424,20 +535,23 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Default: ADC channel 2 (PA2), outputs on PA11/PB3/PA15
+  # Default: scan CH2,CH8,CH9,CH11 with range check on CH2
   python adc_monitor_generator.py
 
-  # Custom ADC channel and output pins
-  python adc_monitor_generator.py --adc-channel 7 --output-high PA4 --output-mid PA5
+  # Single channel (legacy-style)
+  python adc_monitor_generator.py --adc-channels 2
+
+  # Custom channels with VREFINT
+  python adc_monitor_generator.py --adc-channels 2,8,9,12
+
+  # Custom range-check channel
+  python adc_monitor_generator.py --adc-channels 2,8,9,12 --range-channel 8
 
   # Custom ranges
   python adc_monitor_generator.py --high-range 3000-4095 --mid-range 200-800
 
   # No low-range GPIO output
   python adc_monitor_generator.py --no-low-gpio
-
-  # Single-shot ADC mode (triggered by timer)
-  python adc_monitor_generator.py --single-shot
 
   # Active-high outputs (default is active-low for PFET gates)
   python adc_monitor_generator.py --active-high
@@ -447,8 +561,10 @@ Examples:
         """
     )
 
-    parser.add_argument('--adc-channel', type=int, default=2,
-                        help='ADC channel number (0-9 external, default: 2 = PA2)')
+    parser.add_argument('--adc-channels', type=str, default='2,8,9,12',
+                        help='Comma-separated ADC channels to scan (default: 2,8,9,12)')
+    parser.add_argument('--range-channel', type=int, default=2,
+                        help='Channel to use for GPIO range comparison (default: 2)')
     parser.add_argument('--output-high', type=str, default='PA11',
                         help='GPIO for HIGH_RANGE indicator (default: PA11)')
     parser.add_argument('--output-mid', type=str, default='PB3',
@@ -468,9 +584,6 @@ Examples:
     parser.add_argument('--active-high', action='store_true',
                         help='Outputs are active-high (default: active-low for PFET gates)')
 
-    parser.add_argument('--single-shot', action='store_true',
-                        help='Use single-shot ADC mode (default: continuous)')
-
     parser.add_argument('--ram-addr', type=lambda x: int(x, 0), default=0x20000A00,
                         help='Target RAM address (default: 0x20000A00)')
     parser.add_argument('--sysclk-mhz', type=float, default=24.0,
@@ -483,11 +596,13 @@ Examples:
     args = parser.parse_args()
 
     sysclk_hz = int(args.sysclk_mhz * 1e6)
+    channels = parse_channel_list(args.adc_channels)
 
     output_low = None if args.no_low_gpio else args.output_low
 
     shellcode = generate_adc_monitor_shellcode(
-        adc_channel=args.adc_channel,
+        adc_channels=channels,
+        range_channel=args.range_channel,
         output_high_pin=args.output_high,
         output_mid_pin=args.output_mid,
         output_low_pin=output_low,
@@ -497,7 +612,6 @@ Examples:
         output_high_active=1 if args.active_high else 0,
         output_mid_active=1 if args.active_high else 0,
         output_low_active=1 if args.active_high else 0,
-        adc_continuous=not args.single_shot,
         ram_address=args.ram_addr,
         sysclk_hz=sysclk_hz,
         save_output=args.save_output,
