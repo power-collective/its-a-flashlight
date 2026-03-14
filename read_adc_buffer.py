@@ -83,12 +83,8 @@ def read_snapshot(mcu, symbols):
 
     snap = {}
     snap['buffer_index'] = mcu.read_u16(symbols['adc_buffer_index'])
-    snap['write_count'] = mcu.read_u32(symbols['adc_write_count'])
-    snap['overrun_count'] = mcu.read_u16(symbols['adc_overrun_count'])
-    snap['scan_position'] = mcu.read_u16(symbols['adc_scan_position'])
-    snap['range_latest'] = mcu.read_u16(symbols['adc_range_latest'])
     snap['last_value'] = mcu.read_u16(symbols['adc_last_value'])
-    snap['isr_count'] = mcu.read_u16(symbols['adc_isr_count'])
+    snap['isr_count'] = mcu.read_u32(symbols['adc_isr_count'])
     snap['range_state'] = mcu.read_u8(symbols['adc_range_state'])
 
     # Read entire ring buffer (128 x u16 = 256 bytes)
@@ -159,8 +155,7 @@ def main():
 
     symbols = get_symbols(elf_path)
 
-    required = ['adc_buffer', 'adc_buffer_index', 'adc_write_count',
-                'adc_overrun_count', 'adc_scan_position', 'adc_range_latest',
+    required = ['adc_buffer', 'adc_buffer_index',
                 'adc_last_value', 'adc_isr_count', 'adc_range_state']
     missing = [s for s in required if s not in symbols]
     if missing:
@@ -181,11 +176,7 @@ def main():
     range_names = {0: 'NONE', 1: 'LOW', 2: 'MID', 3: 'HIGH'}
     print()
     print("=== ADC State ===")
-    print(f"  write_count:    {snap['write_count']}")
     print(f"  buffer_index:   {snap['buffer_index']}")
-    print(f"  scan_position:  {snap['scan_position']}")
-    print(f"  overrun_count:  {snap['overrun_count']}")
-    print(f"  range_latest:   {snap['range_latest']} (0x{snap['range_latest']:03X})")
     print(f"  last_value:     {snap['last_value']} (0x{snap['last_value']:03X})")
     print(f"  isr_count:      {snap['isr_count']}")
     print(f"  range_state:    {snap['range_state']} ({range_names.get(snap['range_state'], '?')})")

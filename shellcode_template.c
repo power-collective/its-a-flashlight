@@ -1,19 +1,19 @@
 /*
- * ADC Monitor with Ring Buffer, Multi-Channel Scan, and GPIO Range Output
+ * ADC Monitor with DMA Ring Buffer, Multi-Channel Scan, and GPIO Range Output
  *
  * Features:
  * - ADC scans multiple channels in sequence (configurable CHSELR bitmask)
- * - ADC EOC ISR populates a 128-sample ring buffer (128*u16 = 256B RAM)
- * - TIM3 ISR (10Hz) reads latest value from buffer for GPIO range output
- * - Tracks total write count (u32) and current buffer index (u16)
+ * - DMA transfers ADC results directly into a 128-sample ring buffer
+ *   (128*u16 = 256B RAM) with zero CPU involvement
+ * - TIM3 ISR (10Hz) reads DMA position and samples buffer for GPIO range output
  * - Supports internal VREFINT (CH11) for VCC derivation
- * - ADC runs continuous scan (~10KHz per-channel with 4 channels)
- * - WFI sleep between interrupts for power savings
+ * - ADC runs continuous scan; DMA circular mode wraps the buffer automatically
+ * - WFI sleep between interrupts for power savings (only TIM3 wakes CPU)
  *
  * Ring buffer layout (with N channels per scan group):
  *   adc_buffer[0..N-1]     = first scan (channels in ascending order)
  *   adc_buffer[N..2N-1]    = second scan
- *   ...wraps at 128 samples
+ *   ...wraps at 128 samples (DMA circular mode)
  *
  * Ranges (12-bit ADC, 0-4095):
  * - HIGH_RANGE: 3500-4095 (default) -> sets HIGH_RANGE GPIO
@@ -87,25 +87,10 @@ static inline void iwdg_kick(void) {
 // 128-sample ring buffer (256 bytes RAM)
 volatile uint16_t adc_buffer[ADC_BUFFER_SIZE];
 
-// Current write position in ring buffer
+// DMA write position snapshot (written by TIM3 ISR for SWD visibility)
 volatile uint16_t adc_buffer_index = 0;
 
-// Total number of samples written since boot
-volatile uint32_t adc_write_count = 0;
-
-// Overrun counter
-volatile uint16_t adc_overrun_count = 0;
-
-// Position within current scan group (0..ADC_NUM_CHANNELS-1)
-// Reset to 0 on EOSEQ. Used to track which channel each EOC corresponds to.
-volatile uint16_t adc_scan_position = 0;
-
-// Dedicated slot holding the most recent range-check channel value.
-// Updated by the EOC ISR whenever it sees the range-check channel,
-// so TIM3 can just read this directly without buffer arithmetic.
-volatile uint16_t adc_range_latest = 0;
-
-// Legacy state for GPIO range output (still useful for SWD reads)
+// State for GPIO range output (readable via SWD)
 volatile uint16_t adc_last_value = 0;
 volatile uint32_t adc_isr_count = 0;
 volatile uint8_t adc_range_state = 0; // 0=none, 1=low, 2=mid, 3=high
@@ -175,15 +160,24 @@ static void __attribute__((noinline)) adc_init(void) {
     delay_ms(1);
     iwdg_kick();
 
+    // Enable DMA clock and configure DMA1_Channel1 for ADC circular transfer
+    RCC->AHBENR |= RCC_AHBENR_DMAEN;
+    DMA1_Channel1->CCR = 0;  // Disable channel for configuration
+    DMA1_Channel1->CPAR = (uint32_t)&ADC1->DR;
+    DMA1_Channel1->CMAR = (uint32_t)adc_buffer;
+    DMA1_Channel1->CNDTR = ADC_BUFFER_SIZE;
+    // 16-bit peripheral & memory, memory increment, circular mode
+    DMA1_Channel1->CCR = DMA_CCR_MSIZE_0 | DMA_CCR_PSIZE_0
+                       | DMA_CCR_MINC | DMA_CCR_CIRC;
+    DMA1_Channel1->CCR |= DMA_CCR_EN;  // Enable DMA channel
+
     // Configure ADC:
     // - Continuous mode: auto-restarts scan sequence after all channels done
-    // - WAIT mode: hardware won't start next conversion until DR is read
-    //   (prevents overrun - EOC ISR must read DR before next conversion)
-    // - OVRMOD: if overrun occurs anyway, DR gets latest value
-    //
-    // With async ADC clock (~14MHz), 71.5+12.5=84 cycles per channel,
-    // 4 channels = 336 cycles per scan = ~41.7KHz scan rate, ~10KHz/channel
-    ADC1->CFGR1 = ADC_CFGR1_CONT | ADC_CFGR1_WAIT | ADC_CFGR1_OVRMOD;
+    // - DMAEN: issue DMA request on each EOC (DMA reads DR automatically)
+    // - DMACFG: circular DMA mode (keep issuing requests after full transfer)
+    // - OVRMOD: if overrun occurs, DR gets latest value
+    ADC1->CFGR1 = ADC_CFGR1_CONT | ADC_CFGR1_DMAEN | ADC_CFGR1_DMACFG
+                 | ADC_CFGR1_OVRMOD;
     ADC1->CFGR2 = 0;   // Async clock mode
     ADC1->SMPR = 0x07; // 239.5cycles sampling time
 
@@ -197,9 +191,7 @@ static void __attribute__((noinline)) adc_init(void) {
 }
 
 static inline void adc_start(void) {
-    // Enable EOC interrupt and start continuous conversions.
-    // MUST be called after vector table and NVIC are configured.
-    ADC1->IER = ADC_IER_EOCIE;
+    // Start continuous conversions. DMA handles data transfer — no interrupt needed.
     ADC1->CR |= ADC_CR_ADSTART;
 }
 
@@ -228,51 +220,6 @@ static inline void gpio_clear(uint32_t gpio_base, uint32_t pin,
 }
 
 // =============================================================================
-// ADC End-Of-Conversion Interrupt Handler
-// =============================================================================
-
-void ADC_COMP_IRQHandler(void) __attribute__((interrupt, used));
-void ADC_COMP_IRQHandler(void) {
-    uint32_t isr = ADC1->ISR;
-
-    // Check for overrun
-    if (isr & ADC_ISR_OVR) {
-        ADC1->ISR = ADC_ISR_OVR;
-        adc_overrun_count++;
-    }
-
-    // EOC: read DR (clears EOC flag) and store in ring buffer.
-    // Must handle EOC BEFORE EOSEQ, because on the last channel of a group
-    // both flags fire simultaneously - we need to process this sample with
-    // the current scan_position, THEN reset for the next group.
-    if (isr & ADC_ISR_EOC) {
-        uint16_t val = ADC1->DR & 0x0FFF;
-
-        // Store in ring buffer
-        uint16_t idx = adc_buffer_index;
-        adc_buffer[idx] = val;
-        idx++;
-        if (idx >= ADC_BUFFER_SIZE)
-            idx = 0;
-        adc_buffer_index = idx;
-        adc_write_count++;
-
-        // If this is the range-check channel, latch its value
-        if (adc_scan_position == ADC_RANGE_CH_INDEX)
-            adc_range_latest = val;
-
-        adc_scan_position++;
-    }
-
-    // EOSEQ: end of full scan sequence - reset position for next group.
-    // Checked AFTER EOC so the last channel's sample uses the correct position.
-    if (isr & ADC_ISR_EOSEQ) {
-        ADC1->ISR = ADC_ISR_EOSEQ;
-        adc_scan_position = 0;
-    }
-}
-
-// =============================================================================
 // TIM3 Interrupt Handler (10Hz) - GPIO range output from ring buffer
 // =============================================================================
 
@@ -284,27 +231,18 @@ void TIM3_IRQHandler(void) {
     // Kick watchdog
     iwdg_kick();
 
-    // Read the range-check channel's latest value, latched by the EOC ISR
-    // uint16_t adc_val = adc_range_latest;
-
-    // Read the range-check channel's latest value from the ring buffer.
-    // The buffer is written in channel-ascending order within each scan group,
-    // so we look back ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX samples to find
-    // the most recent value for our channel of interest.
+    // Read DMA's current position in the ring buffer.
+    // CNDTR is an atomic hardware read — no lock needed.
     uint16_t adc_val = 0;
     uint16_t idx = 0, pos = 0;
-    if (adc_write_count >= ADC_NUM_CHANNELS) {
-        // Lock-free read to ensure consistency if the ADC ISR fires mid-read
-        do {
-            idx = adc_buffer_index;
-            pos = adc_scan_position;
-        } while (idx != adc_buffer_index);
+    if (adc_isr_count > 0) {
+        uint16_t cndtr = DMA1_Channel1->CNDTR;
+        if (cndtr == 0) cndtr = ADC_BUFFER_SIZE;  // guard reload edge case
+        idx = ADC_BUFFER_SIZE - cndtr;
+        adc_buffer_index = idx;  // SWD visibility
+        pos = idx % ADC_NUM_CHANNELS;
 
-        // Calculate how far back our desired channel's latest sample is.
-        // If we already passed it in the current incomplete scan group,
-        // we just look back within this group.
-        // If we haven't reached it yet, we must look back to the previous
-        // complete scan.
+        // Look back to find most recent sample for the range-check channel
         uint16_t offset = (pos > ADC_RANGE_CH_INDEX)
                               ? (pos - ADC_RANGE_CH_INDEX)
                               : (pos + ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX);
@@ -357,7 +295,7 @@ void TIM3_IRQHandler(void) {
     // Low battery when vrefint_raw > 1.2 * 4095 / (BATTERY_MV / 1000.0)
     // = 4914000 / BATTERY_MV
     // Precomputed as DEEP_SLEEP_VREFINT_THRESHOLD in config header
-    if (adc_write_count >= ADC_NUM_CHANNELS) {
+    if (adc_isr_count > 1) {
         // Read latest VREFINT from ring buffer (it's the last channel in
         // ascending order, so index ADC_NUM_CHANNELS-1 within each group)
         uint16_t vref_offset =
@@ -409,13 +347,12 @@ static inline void timer_init_100ms(void) {
         ram_vector_table[i] = current_vectors[i];
     }
     ram_vector_table[16 + TIM3_IRQn] = (uint32_t)TIM3_IRQHandler;
-    ram_vector_table[16 + ADC_COMP_IRQn] = (uint32_t)ADC_COMP_IRQHandler;
     SCB->VTOR = (uint32_t)ram_vector_table;
 
-    // Enable both TIM3 and ADC interrupts in NVIC
-    NVIC->ISER[0] = (1U << TIM3_IRQn) | (1U << ADC_COMP_IRQn);
+    // Enable TIM3 interrupt in NVIC (ADC uses DMA, no interrupt needed)
+    NVIC->ISER[0] = (1U << TIM3_IRQn);
 
-    // Start timer (ADC already free-running; TIM3 just does GPIO + watchdog)
+    // Start timer (ADC+DMA free-run; TIM3 reads DMA position for GPIO + watchdog)
     TIM3->CR1 = TIM_CR1_CEN;
 }
 
@@ -452,18 +389,19 @@ void Wake_EXTI_IRQHandler(void) { EXTI->PR = WAKE_EXTI_BIT; }
 
 static void __attribute__((noinline)) enter_deep_sleep(void) {
     // -- 1. Stop peripherals --
-    // Stop ADC
+    // Stop ADC and DMA
     adc_force_disable();
+    DMA1_Channel1->CCR = 0;  // Disable DMA channel
 
     // Stop TIM3
     TIM3->CR1 = 0;
     TIM3->DIER = 0;
     TIM3->SR = 0;
 
-    // Disable ADC and TIM3 interrupts in NVIC and clear any pending flags.
+    // Disable TIM3 interrupt in NVIC and clear any pending flags.
     // A pending interrupt (even if disabled) will wake WFI/stop mode.
-    NVIC->ICER[0] = (1U << TIM3_IRQn) | (1U << ADC_COMP_IRQn);
-    NVIC->ICPR[0] = (1U << TIM3_IRQn) | (1U << ADC_COMP_IRQn);
+    NVIC->ICER[0] = (1U << TIM3_IRQn);
+    NVIC->ICPR[0] = (1U << TIM3_IRQn);
 
     // -- 2. Set output GPIOs inactive (high for active-low) --
     gpio_clear(OUTPUT_HIGH_GPIO_BASE, OUTPUT_HIGH_PIN, OUTPUT_HIGH_ACTIVE);
@@ -521,6 +459,7 @@ static void __attribute__((noinline)) enter_deep_sleep(void) {
     // -- 5. Disable unused peripheral clocks --
     RCC->APBENR2 &= ~RCC_APBENR2_ADCEN;
     RCC->APBENR1 &= ~RCC_APBENR1_TIM3EN;
+    RCC->AHBENR &= ~RCC_AHBENR_DMAEN;
 
     // -- 6. Configure PWR for Stop Mode with Low Power Regulator --
     RCC->APBENR1 |= RCC_APBENR1_PWREN;
@@ -577,7 +516,7 @@ static void __attribute__((noinline)) post_wake_resume(void) {
     // -- Re-enable peripheral clocks and re-init --
     adc_init();
 
-    // Re-init TIM3 (also re-enables NVIC for TIM3 + ADC)
+    // Re-init TIM3 (also re-enables NVIC for TIM3)
     timer_init_100ms();
 
     // Restart ADC conversions
@@ -611,13 +550,7 @@ __attribute__((noreturn)) void shellcode_main(void) {
     iwdg_kick();
 
     // Zero BSS manually - no C runtime to do it for us in shellcode.
-    // Critical: adc_buffer_index could be garbage and cause out-of-bounds
-    // writes in the ADC ISR, hard-faulting the CPU.
     adc_buffer_index = 0;
-    adc_write_count = 0;
-    adc_overrun_count = 0;
-    adc_scan_position = 0;
-    adc_range_latest = 0;
     adc_last_value = 0;
     adc_isr_count = 0;
     adc_range_state = 0;

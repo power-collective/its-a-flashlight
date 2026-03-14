@@ -3,11 +3,11 @@
 ADC Monitor Code Generator for PY32F030
 
 Generates ARM Thumb shellcode that:
-1. Initializes ADC in continuous multi-channel scan mode (~10KHz/channel)
-2. ADC EOC ISR populates a 128-sample ring buffer (256 bytes RAM)
-3. TIM3 ISR (10Hz) reads latest value from buffer for GPIO range output
+1. Initializes ADC in continuous multi-channel scan mode
+2. DMA transfers ADC results into a 128-sample ring buffer (256 bytes RAM)
+3. TIM3 ISR (10Hz) reads DMA position for GPIO range output
 4. Supports internal VREFINT (CH11) for VCC derivation
-5. Sleeps CPU with WFI between interrupts for power efficiency
+5. Sleeps CPU with WFI between TIM3 interrupts for power efficiency
 
 Default channels: CH2 (switch), CH8 (output 1), CH9 (output 2), CH11 (VREFINT)
 
@@ -580,11 +580,10 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         print(f"  ADC {low_range[0]}-{low_range[1]} -> (no GPIO)")
     print()
     print("SWD-readable state:")
-    print("  adc_buffer[128]   - ring buffer of raw 12-bit ADC samples")
-    print("  adc_buffer_index  - current write position (u16)")
-    print("  adc_write_count   - total samples since boot (u32)")
-    print("  adc_overrun_count - ADC overrun events (u16)")
+    print("  adc_buffer[128]   - ring buffer of raw 12-bit ADC samples (DMA-filled)")
+    print("  adc_buffer_index  - DMA write position snapshot (u16)")
     print("  adc_last_value    - last range-checked value (u16)")
+    print("  adc_isr_count     - TIM3 ISR tick count (u32)")
     print("  adc_range_state   - current range (0=none,1=low,2=mid,3=high)")
     print()
 

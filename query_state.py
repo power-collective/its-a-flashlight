@@ -47,7 +47,6 @@ def main():
             return None
 
         isr_count = read_u32('adc_isr_count')
-        write_count = read_u32('adc_write_count')
         last_value = read_u16('adc_last_value')
         range_state = read_u8('adc_range_state')
         sleep_req = read_u8('sleep_requested')
@@ -56,7 +55,6 @@ def main():
         range_names = {0: 'NONE', 1: 'LOW', 2: 'MID', 3: 'HIGH'}
 
         print(f"adc_isr_count:    {isr_count}  ({isr_count/10:.1f}s uptime)" if isr_count is not None else "adc_isr_count:    (not found)")
-        print(f"adc_write_count:  {write_count}" if write_count is not None else "adc_write_count:  (not found)")
         print(f"adc_last_value:   {last_value} (0x{last_value:03X})" if last_value is not None else "adc_last_value:   (not found)")
         print(f"adc_range_state:  {range_state} ({range_names.get(range_state, '?')})" if range_state is not None else "adc_range_state:  (not found)")
         print(f"sleep_requested:  {sleep_req}" if sleep_req is not None else "sleep_requested:  (not found)")
