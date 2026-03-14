@@ -113,8 +113,6 @@ volatile uint8_t adc_range_state = 0; // 0=none, 1=low, 2=mid, 3=high
 // Deep sleep state (readable via SWD)
 volatile uint8_t sleep_requested = 0;  // 1 = main loop should enter stop mode
 volatile uint8_t sleep_state = 0;      // 0=active, 1=sleeping (for SWD host)
-volatile uint32_t sleep_check_count = 0;  // main loop iterations
-volatile uint32_t sleep_enter_count = 0;  // enter_deep_sleep calls
 
 #if DEEP_SLEEP_BATTERY_MV > 0
 volatile uint8_t vrefint_low_count = 0; // consecutive low-battery readings
@@ -625,8 +623,6 @@ __attribute__((noreturn)) void shellcode_main(void) {
     adc_range_state = 0;
     sleep_requested = 0;
     sleep_state = 0;
-    sleep_check_count = 0;
-    sleep_enter_count = 0;
 #if DEEP_SLEEP_BATTERY_MV > 0
     vrefint_low_count = 0;
 #endif
@@ -691,10 +687,8 @@ __attribute__((noreturn)) void shellcode_main(void) {
 
     // Main loop: sleep and wait for interrupts
     while (1) {
-        sleep_check_count++;
 #if DEEP_SLEEP_TIMEOUT_TICKS > 0 || DEEP_SLEEP_BATTERY_MV > 0
         if (sleep_requested) {
-            sleep_enter_count++;
             enter_deep_sleep();
             post_wake_resume();
             // Loop continues - firmware resumes normal operation

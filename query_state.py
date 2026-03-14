@@ -52,8 +52,6 @@ def main():
         range_state = read_u8('adc_range_state')
         sleep_req = read_u8('sleep_requested')
         sleep_st = read_u8('sleep_state')
-        sleep_chk = read_u32('sleep_check_count')
-        sleep_ent = read_u32('sleep_enter_count')
 
         range_names = {0: 'NONE', 1: 'LOW', 2: 'MID', 3: 'HIGH'}
 
@@ -63,8 +61,6 @@ def main():
         print(f"adc_range_state:  {range_state} ({range_names.get(range_state, '?')})" if range_state is not None else "adc_range_state:  (not found)")
         print(f"sleep_requested:  {sleep_req}" if sleep_req is not None else "sleep_requested:  (not found)")
         print(f"sleep_state:      {sleep_st}" if sleep_st is not None else "sleep_state:      (not found)")
-        print(f"sleep_check_count: {sleep_chk}" if sleep_chk is not None else "sleep_check_count: (not found)")
-        print(f"sleep_enter_count: {sleep_ent}" if sleep_ent is not None else "sleep_enter_count: (not found)")
 
 
 
