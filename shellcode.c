@@ -22,59 +22,13 @@
  */
 
 #include "shellcode_template.h"
-
-// =============================================================================
-// Configuration (will be replaced by generator)
-// =============================================================================
-// clang-format off
-
-// ADC multi-channel scan configuration
-#define ADC_CHSELR_MASK     0x1304U
-#define ADC_NUM_CHANNELS    4
-
-// Which channel's data to use for GPIO range comparison
-// (index within each scan group, 0-based, in channel-ascending order)
-#define ADC_RANGE_CH_INDEX  0
-
-// Internal channel enables
-#define ADC_USES_VREFINT    1
-#define ADC_USES_TEMPSENSOR 0
-
-// Output GPIOs
-#define OUTPUT_HIGH_GPIO_BASE   0x50000000U
-#define OUTPUT_HIGH_PIN         11
-#define OUTPUT_HIGH_CLOCK_BIT   0
-#define OUTPUT_HIGH_ACTIVE      0
-
-#define OUTPUT_MID_GPIO_BASE    0x50000400U
-#define OUTPUT_MID_PIN          3
-#define OUTPUT_MID_CLOCK_BIT    1
-#define OUTPUT_MID_ACTIVE       0
-
-#define HAS_LOW_RANGE_GPIO      1
-#define OUTPUT_LOW_GPIO_BASE    0x50000000U
-#define OUTPUT_LOW_PIN          15
-#define OUTPUT_LOW_CLOCK_BIT    0
-#define OUTPUT_LOW_ACTIVE       0
-
-// Range thresholds (12-bit ADC: 0-4095)
-#define HIGH_RANGE_MIN      3500
-#define HIGH_RANGE_MAX      4095
-#define MID_RANGE_MIN       350
-#define MID_RANGE_MAX       500
-#define LOW_RANGE_MIN       0
-#define LOW_RANGE_MAX       100
-
-// Timing
-#define SYSCLK_HZ           24000000
-// clang-format on
+#include "shellcode_config.h"
 
 // Ring buffer size (must be power of 2)
 #define ADC_BUFFER_SIZE  128
 
 // ADC/TIM/RCC/GPIO register definitions and bit masks come from py32f0xx.h
-// (included via shellcode_template.h).  Only ADC_CR_ADDIS, ADC_ISR_ADRDY,
-// and NVIC_ISER are kept as local defines there.
+// (included via shellcode_template.h).
 
 // =============================================================================
 // Delay Functions
@@ -95,6 +49,26 @@ static inline void delay_ms(uint32_t ms) {
     for (uint32_t i = 0; i < ms; i++) {
         delay_cycles(8000); // ~1ms at 24MHz
     }
+}
+
+// =============================================================================
+// Clock Configuration
+// =============================================================================
+
+static void __attribute__((noinline)) configure_hsi_24mhz(void) {
+    // Read factory calibration trim for 24MHz from OTP
+    uint32_t hsi_trim = REG32(HSI_TRIM_24MHZ_ADDR);
+
+    // Read current ICSCR, set HSI_FS to 24MHz and apply factory trim
+    uint32_t icscr = RCC->ICSCR;
+    icscr = (icscr & ~RCC_ICSCR_HSI_FS_Msk) | RCC_ICSCR_HSI_FS_24MHZ;
+    icscr = (icscr & ~RCC_ICSCR_HSI_TRIM_Msk) | (hsi_trim & RCC_ICSCR_HSI_TRIM_Msk);
+    RCC->ICSCR = icscr;
+
+    // Wait for HSI ready
+    uint32_t timeout = 10000;
+    while (!(RCC->CR & RCC_CR_HSIRDY) && timeout--)
+        delay_cycles(10);
 }
 
 // =============================================================================
@@ -133,8 +107,18 @@ volatile uint16_t adc_range_latest = 0;
 
 // Legacy state for GPIO range output (still useful for SWD reads)
 volatile uint16_t adc_last_value = 0;
-volatile uint16_t adc_isr_count = 0;
+volatile uint32_t adc_isr_count = 0;
 volatile uint8_t adc_range_state = 0; // 0=none, 1=low, 2=mid, 3=high
+
+// Deep sleep state (readable via SWD)
+volatile uint8_t sleep_requested = 0;  // 1 = main loop should enter stop mode
+volatile uint8_t sleep_state = 0;      // 0=active, 1=sleeping (for SWD host)
+volatile uint32_t sleep_check_count = 0;  // main loop iterations
+volatile uint32_t sleep_enter_count = 0;  // enter_deep_sleep calls
+
+#if DEEP_SLEEP_BATTERY_MV > 0
+volatile uint8_t vrefint_low_count = 0; // consecutive low-battery readings
+#endif
 
 // RAM vector table - must be aligned to 256 bytes for 48-entry vector table
 __attribute__((section(".bss"), aligned(256))) uint32_t ram_vector_table[48];
@@ -151,7 +135,7 @@ static void __attribute__((noinline)) adc_force_disable(void) {
             delay_cycles(10);
     }
     if (ADC1->CR & ADC_CR_ADEN) {
-        ADC1->CR |= ADC_CR_ADDIS;
+        ADC1->CR &= ~ADC_CR_ADEN;
         uint32_t timeout = 10000;
         while ((ADC1->CR & ADC_CR_ADEN) && timeout--)
             delay_cycles(10);
@@ -172,22 +156,7 @@ static void __attribute__((noinline)) adc_init(void) {
     iwdg_kick();
 
     // Configure external ADC pins as analog (MODER = 11)
-    // Generated pin config code is inserted here by the generator
-    // clang-format off
-        RCC->IOPENR |= (1U << 0) | (1U << 1);
-    delay_cycles(1000);
-    {
-        uint32_t moder_val = GPIOA->MODER;
-        moder_val |= (3U << (2 * 2));  // PA2 analog
-        GPIOA->MODER = moder_val;
-    }
-    {
-        uint32_t moder_val = GPIOB->MODER;
-        moder_val |= (3U << (0 * 2));  // PB0 analog
-        moder_val |= (3U << (1 * 2));  // PB1 analog
-        GPIOB->MODER = moder_val;
-    }
-    // clang-format on
+    adc_configure_pins();
 
     // Enable internal channels if needed
 #if ADC_USES_VREFINT
@@ -218,21 +187,15 @@ static void __attribute__((noinline)) adc_init(void) {
     // 4 channels = 336 cycles per scan = ~41.7KHz scan rate, ~10KHz/channel
     ADC1->CFGR1 = ADC_CFGR1_CONT | ADC_CFGR1_WAIT | ADC_CFGR1_OVRMOD;
     ADC1->CFGR2 = 0;   // Async clock mode
-    ADC1->SMPR = 0x05; // 71.5 cycles sampling time
+    ADC1->SMPR = 0x07; // 239.5cycles sampling time
 
     // Select all channels for scan (hardware converts in ascending order)
     ADC1->CHSELR = ADC_CHSELR_MASK;
 
     // Enable ADC (but do NOT enable interrupts or start conversions yet -
     // vector table and NVIC must be set up first by caller)
-    ADC1->ISR = ADC_ISR_ADRDY;
     ADC1->CR = ADC_CR_ADEN;
-
-    // Wait for ADC to be ready (ADRDY flag set by hardware)
-    timeout = 10000;
-    while (!(ADC1->ISR & ADC_ISR_ADRDY) && timeout--)
-        delay_cycles(100);
-    delay_ms(1);
+    delay_ms(2); // Wait for ADC stabilization (PY32 has no ADRDY flag)
 }
 
 static inline void adc_start(void) {
@@ -331,9 +294,8 @@ void TIM3_IRQHandler(void) {
     // so we look back ADC_NUM_CHANNELS - ADC_RANGE_CH_INDEX samples to find
     // the most recent value for our channel of interest.
     uint16_t adc_val = 0;
+    uint16_t idx = 0, pos = 0;
     if (adc_write_count >= ADC_NUM_CHANNELS) {
-        uint16_t idx, pos;
-
         // Lock-free read to ensure consistency if the ADC ISR fires mid-read
         do {
             idx = adc_buffer_index;
@@ -384,6 +346,39 @@ void TIM3_IRQHandler(void) {
         gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
     }
 #endif
+
+    // ---- Deep sleep trigger checks ----
+
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0
+    if (adc_isr_count >= DEEP_SLEEP_TIMEOUT_TICKS)
+        sleep_requested = 1;
+#endif
+
+#if DEEP_SLEEP_BATTERY_MV > 0
+    // VCC = 1.2V * 4095 / vrefint_raw
+    // Low battery when vrefint_raw > 1.2 * 4095 / (BATTERY_MV / 1000.0)
+    // = 4914000 / BATTERY_MV
+    // Precomputed as DEEP_SLEEP_VREFINT_THRESHOLD in config header
+    if (adc_write_count >= ADC_NUM_CHANNELS) {
+        // Read latest VREFINT from ring buffer (it's the last channel in
+        // ascending order, so index ADC_NUM_CHANNELS-1 within each group)
+        uint16_t vref_offset =
+            (pos > (ADC_NUM_CHANNELS - 1))
+                ? (pos - (ADC_NUM_CHANNELS - 1))
+                : (pos + ADC_NUM_CHANNELS - (ADC_NUM_CHANNELS - 1));
+        uint16_t vref_target =
+            (idx + ADC_BUFFER_SIZE - vref_offset) % ADC_BUFFER_SIZE;
+        uint16_t vrefint_val = adc_buffer[vref_target];
+
+        if (vrefint_val > DEEP_SLEEP_VREFINT_THRESHOLD) {
+            vrefint_low_count++;
+            if (vrefint_low_count >= 10)
+                sleep_requested = 1;
+        } else {
+            vrefint_low_count = 0;
+        }
+    }
+#endif
 }
 
 // =============================================================================
@@ -427,6 +422,180 @@ static inline void timer_init_100ms(void) {
 }
 
 // =============================================================================
+// Deep Sleep (Stop Mode with Low Power Regulator)
+// =============================================================================
+
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0 || DEEP_SLEEP_BATTERY_MV > 0
+
+// -- Wake pin EXTI configuration derived from WAKE_PIN_NUM --
+// EXTI line number == GPIO pin number.  NVIC groups them:
+//   pins 0-1  -> EXTI0_1_IRQn (5)
+//   pins 2-3  -> EXTI2_3_IRQn (6)
+//   pins 4-15 -> EXTI4_15_IRQn (7)
+#define WAKE_EXTI_BIT       (1U << WAKE_PIN_NUM)
+
+#if WAKE_PIN_NUM <= 1
+#define WAKE_EXTI_IRQn      EXTI0_1_IRQn
+#elif WAKE_PIN_NUM <= 3
+#define WAKE_EXTI_IRQn      EXTI2_3_IRQn
+#else
+#define WAKE_EXTI_IRQn      EXTI4_15_IRQn
+#endif
+
+// EXTICR register index (0 for pins 0-3, 1 for 4-7, 2 for 8-11)
+// Field position within register: each pin uses 8 bits, 2-bit port selector
+#define WAKE_EXTICR_IDX     (WAKE_PIN_NUM / 4)
+#define WAKE_EXTICR_SHIFT   ((WAKE_PIN_NUM % 4) * 8)
+#define WAKE_EXTICR_MASK    (0x3U << WAKE_EXTICR_SHIFT)
+
+// Minimal EXTI ISR - just clears the pending bit to allow WFI to return
+void Wake_EXTI_IRQHandler(void) __attribute__((interrupt, used));
+void Wake_EXTI_IRQHandler(void) { EXTI->PR = WAKE_EXTI_BIT; }
+
+static void __attribute__((noinline)) enter_deep_sleep(void) {
+    // -- 1. Stop peripherals --
+    // Stop ADC
+    adc_force_disable();
+
+    // Stop TIM3
+    TIM3->CR1 = 0;
+    TIM3->DIER = 0;
+    TIM3->SR = 0;
+
+    // Disable ADC and TIM3 interrupts in NVIC and clear any pending flags.
+    // A pending interrupt (even if disabled) will wake WFI/stop mode.
+    NVIC->ICER[0] = (1U << TIM3_IRQn) | (1U << ADC_COMP_IRQn);
+    NVIC->ICPR[0] = (1U << TIM3_IRQn) | (1U << ADC_COMP_IRQn);
+
+    // -- 2. Set output GPIOs inactive (high for active-low) --
+    gpio_clear(OUTPUT_HIGH_GPIO_BASE, OUTPUT_HIGH_PIN, OUTPUT_HIGH_ACTIVE);
+    gpio_clear(OUTPUT_MID_GPIO_BASE, OUTPUT_MID_PIN, OUTPUT_MID_ACTIVE);
+#if HAS_LOW_RANGE_GPIO
+    gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
+#endif
+
+    // -- 3. Reconfigure wake pin from analog to digital input --
+    // MODER = 00 (input), pull direction set after reading pin state
+    {
+        GPIO_TypeDef *wake_gpio = (GPIO_TypeDef *)WAKE_PIN_GPIO_BASE;
+        uint32_t moder = wake_gpio->MODER;
+        moder &= ~(3U << (WAKE_PIN_NUM * 2)); // Clear to input mode
+        wake_gpio->MODER = moder;
+
+        // Brief settle time for the input buffer
+        delay_cycles(100);
+
+        // Read current pin state to pick the opposite edge trigger.
+        // If pin is already high, wake on falling edge (pull-up to hold).
+        // If pin is low, wake on rising edge (pull-down to hold).
+        uint32_t pin_high = wake_gpio->IDR & (1U << WAKE_PIN_NUM);
+
+        uint32_t pupdr = wake_gpio->PUPDR;
+        pupdr &= ~(3U << (WAKE_PIN_NUM * 2));
+        pupdr |= ((pin_high ? 1U : 2U) << (WAKE_PIN_NUM * 2)); // 1=pull-up, 2=pull-down
+        wake_gpio->PUPDR = pupdr;
+
+        // -- 4. Configure EXTI for wake pin (opposite edge from current state) --
+        // Map wake pin's port to its EXTI line via EXTICR
+        EXTI->EXTICR[WAKE_EXTICR_IDX] =
+            (EXTI->EXTICR[WAKE_EXTICR_IDX] & ~WAKE_EXTICR_MASK) |
+            ((uint32_t)WAKE_PIN_PORT_NUM << WAKE_EXTICR_SHIFT);
+
+        // Trigger on the opposite edge from current state
+        if (pin_high) {
+            // Pin is high -> wake on falling edge
+            EXTI->FTSR |= WAKE_EXTI_BIT;
+            EXTI->RTSR &= ~WAKE_EXTI_BIT;
+        } else {
+            // Pin is low -> wake on rising edge
+            EXTI->RTSR |= WAKE_EXTI_BIT;
+            EXTI->FTSR &= ~WAKE_EXTI_BIT;
+        }
+    }
+
+    // Unmask EXTI line
+    EXTI->IMR |= WAKE_EXTI_BIT;
+
+    // Install EXTI handler in RAM vector table and enable in NVIC
+    ram_vector_table[16 + WAKE_EXTI_IRQn] = (uint32_t)Wake_EXTI_IRQHandler;
+    NVIC->ISER[0] = (1U << WAKE_EXTI_IRQn);
+
+    // -- 5. Disable unused peripheral clocks --
+    RCC->APBENR2 &= ~RCC_APBENR2_ADCEN;
+    RCC->APBENR1 &= ~RCC_APBENR1_TIM3EN;
+
+    // -- 6. Configure PWR for Stop Mode with Low Power Regulator --
+    RCC->APBENR1 |= RCC_APBENR1_PWREN;
+    delay_cycles(100);
+
+    // LPR = 1 (Low Power Regulator), VOS = 1 (drop to 1.0V core)
+    // Keep SRAM_RETV at default (0b111) for full SRAM retention
+    PWR->CR1 |= PWR_CR1_LPR | PWR_CR1_VOS;
+
+    // -- 7. Enter Stop Mode --
+    sleep_state = 1;
+
+    // Clear all pending interrupt sources before entering stop mode.
+    // Any pending IRQ (even if disabled in NVIC) will wake WFI immediately.
+    EXTI->PR = 0xFFFFFFFF;
+    NVIC->ICPR[0] = 0xFFFFFFFF;
+
+    // Set SLEEPDEEP bit
+    SCB->SCR |= SCB_SCR_SLEEPDEEP_Msk;
+
+    // Memory barrier + sleep
+    __asm__ volatile("dsb\n isb\n wfi\n");
+
+    // --- MCU WAKES UP HERE --- //
+
+    // Clear SLEEPDEEP so normal WFI works again
+    SCB->SCR &= ~SCB_SCR_SLEEPDEEP_Msk;
+
+    sleep_state = 0;
+}
+
+static void __attribute__((noinline)) post_wake_resume(void) {
+    // After Stop Mode, MCU is running on HSI at 8MHz.
+    // Restore 24MHz before re-enabling peripherals.
+    configure_hsi_24mhz();
+
+    // -- Tear down EXTI wake source --
+    EXTI->IMR &= ~WAKE_EXTI_BIT;
+    EXTI->RTSR &= ~WAKE_EXTI_BIT;
+    NVIC->ICER[0] = (1U << WAKE_EXTI_IRQn);
+
+    // -- Reconfigure wake pin back to analog for ADC --
+    {
+        GPIO_TypeDef *wake_gpio = (GPIO_TypeDef *)WAKE_PIN_GPIO_BASE;
+        uint32_t pupdr = wake_gpio->PUPDR;
+        pupdr &= ~(3U << (WAKE_PIN_NUM * 2)); // No pull
+        wake_gpio->PUPDR = pupdr;
+
+        uint32_t moder = wake_gpio->MODER;
+        moder |= (3U << (WAKE_PIN_NUM * 2)); // Analog mode
+        wake_gpio->MODER = moder;
+    }
+
+    // -- Re-enable peripheral clocks and re-init --
+    adc_init();
+
+    // Re-init TIM3 (also re-enables NVIC for TIM3 + ADC)
+    timer_init_100ms();
+
+    // Restart ADC conversions
+    adc_start();
+
+    // Reset sleep triggers for another cycle
+    adc_isr_count = 0;
+    sleep_requested = 0;
+#if DEEP_SLEEP_BATTERY_MV > 0
+    vrefint_low_count = 0;
+#endif
+}
+
+#endif /* DEEP_SLEEP_TIMEOUT_TICKS > 0 || DEEP_SLEEP_BATTERY_MV > 0 */
+
+// =============================================================================
 // Main Entry Point
 // =============================================================================
 
@@ -454,8 +623,18 @@ __attribute__((noreturn)) void shellcode_main(void) {
     adc_last_value = 0;
     adc_isr_count = 0;
     adc_range_state = 0;
+    sleep_requested = 0;
+    sleep_state = 0;
+    sleep_check_count = 0;
+    sleep_enter_count = 0;
+#if DEEP_SLEEP_BATTERY_MV > 0
+    vrefint_low_count = 0;
+#endif
     for (int i = 0; i < ADC_BUFFER_SIZE; i++)
         adc_buffer[i] = 0;
+
+    // Configure HSI to 24MHz using factory calibration
+    configure_hsi_24mhz();
 
     // Enable GPIO clocks for all output ports
     uint32_t rcc_iopenr = RCC->IOPENR;
@@ -512,10 +691,15 @@ __attribute__((noreturn)) void shellcode_main(void) {
 
     // Main loop: sleep and wait for interrupts
     while (1) {
+        sleep_check_count++;
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0 || DEEP_SLEEP_BATTERY_MV > 0
+        if (sleep_requested) {
+            sleep_enter_count++;
+            enter_deep_sleep();
+            post_wake_resume();
+            // Loop continues - firmware resumes normal operation
+        }
+#endif
         __asm__ volatile("wfi");
-    }
-
-    while (1) {
-        __asm__ volatile("nop");
     }
 }

@@ -12,9 +12,8 @@
 // Defines not in py32f0xx.h (or only available via CMSIS struct access)
 // =============================================================================
 
-// ADC bits missing from py32f0xx.h
-#define ADC_CR_ADDIS        (1 << 1)
-#define ADC_ISR_ADRDY       (1 << 0)
+// Note: PY32F003 has no ADC_CR_ADDIS or ADC_ISR_ADRDY bits
+// (those are STM32 patterns). To disable ADC, clear ADEN directly.
 
 // IWDG Key Values (not in py32f0xx.h)
 #define IWDG_KEY_RELOAD     0xAAAAU  // Reload counter (kick watchdog)
@@ -31,6 +30,12 @@
 // AIRCR key value (py32f0xx.h has the mask but not the magic number)
 #define AIRCR_VECTKEY       0x05FA0000U
 #define AIRCR_SYSRESETREQ   0x00000004U
+
+// HSI factory calibration trim value address (OTP)
+#define HSI_TRIM_24MHZ_ADDR  0x1FFF0F10U
+
+// HSI_FS field value for 24MHz (bit 15 set = 0x8000)
+#define RCC_ICSCR_HSI_FS_24MHZ  (0x4UL << RCC_ICSCR_HSI_FS_Pos)
 
 // SRAM layout
 #define SRAM_SIZE       0x00002000U  // 8KB

@@ -140,7 +140,11 @@ def generate_config_header(channels: List[int],
                            high_range: Tuple[int, int],
                            mid_range: Tuple[int, int],
                            low_range: Tuple[int, int],
-                           sysclk_hz: int) -> str:
+                           sysclk_hz: int,
+                           deep_sleep_timeout_hours: float = 0,
+                           deep_sleep_battery_mv: int = 0,
+                           wake_pin: int = 2,
+                           wake_port: str = 'A') -> str:
     """Generate shellcode_config.h with all build-specific defines."""
 
     has_low = output_low_port is not None
@@ -220,6 +224,26 @@ def generate_config_header(channels: List[int],
         "// Timing",
         f"#define SYSCLK_HZ           {sysclk_hz}",
         "",
+    ]
+
+    # Deep sleep configuration
+    # TIM3 runs at 10Hz, so ticks = hours * 3600 * 10
+    timeout_ticks = int(deep_sleep_timeout_hours * 3600 * 10) if deep_sleep_timeout_hours > 0 else 0
+    vrefint_threshold = int(4914000 / deep_sleep_battery_mv) if deep_sleep_battery_mv > 0 else 0
+
+    lines += [
+        "// Deep sleep configuration",
+        f"#define DEEP_SLEEP_TIMEOUT_TICKS  {timeout_ticks}U"
+            + (f"  // {deep_sleep_timeout_hours}h at 10Hz" if timeout_ticks else "  // disabled"),
+        f"#define DEEP_SLEEP_BATTERY_MV     {deep_sleep_battery_mv}"
+            + (f"  // {deep_sleep_battery_mv}mV threshold" if deep_sleep_battery_mv else "  // disabled"),
+        f"#define DEEP_SLEEP_VREFINT_THRESHOLD {vrefint_threshold}"
+            + (f"  // VREFINT raw > {vrefint_threshold} means VCC < {deep_sleep_battery_mv}mV"
+               if vrefint_threshold else ""),
+        f"#define WAKE_PIN_NUM        {wake_pin}  // P{wake_port}{wake_pin}",
+        f"#define WAKE_PIN_GPIO_BASE  GPIO{wake_port}_BASE  // Port {wake_port}",
+        f"#define WAKE_PIN_PORT_NUM   {ord(wake_port) - ord('A')}  // 0=A, 1=B, 5=F",
+        "",
         "// ADC pin configuration (generated)",
         "static inline void adc_configure_pins(void) {",
     ]
@@ -248,7 +272,7 @@ def generate_linker_script(ram_address: int = 0x20000A00) -> str:
 
 MEMORY
 {{
-    RAM (rwx) : ORIGIN = 0x{ram_address:08X}, LENGTH = 2K
+    RAM (rwx) : ORIGIN = 0x{ram_address:08X}, LENGTH = 3K
 }}
 
 SECTIONS
@@ -393,7 +417,9 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
                                     output_low_active: int = 0,
                                     ram_address: int = 0x20000A00,
                                     sysclk_hz: int = DEFAULT_SYSCLK_HZ,
-                                    save_output: Optional[str] = None) -> bytes:
+                                    save_output: Optional[str] = None,
+                                    deep_sleep_timeout_hours: float = 0,
+                                    deep_sleep_battery_mv: int = 0) -> bytes:
     """
     Generate ADC monitor shellcode with multi-channel scan and ring buffer.
 
@@ -414,6 +440,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         ram_address: Target RAM address
         sysclk_hz: System clock in Hz
         save_output: Optional directory to save build artifacts
+        deep_sleep_timeout_hours: Hours before entering deep sleep (0 = disabled)
+        deep_sleep_battery_mv: Battery voltage threshold in mV (0 = disabled)
 
     Returns:
         Shellcode as bytes
@@ -466,12 +494,42 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
     print(f"  System clock: {sysclk_hz / 1e6:.1f} MHz")
     if 12 in adc_channels:
         print(f"  VREFINT enabled: VCC can be derived from CH12 readings")
+    if deep_sleep_timeout_hours > 0 or deep_sleep_battery_mv > 0:
+        print()
+        print(f"Deep Sleep:")
+        if deep_sleep_timeout_hours > 0:
+            ticks = int(deep_sleep_timeout_hours * 3600 * 10)
+            print(f"  Timeout: {deep_sleep_timeout_hours}h ({ticks} TIM3 ticks)")
+        else:
+            print(f"  Timeout: disabled")
+        if deep_sleep_battery_mv > 0:
+            vref_thresh = int(4914000 / deep_sleep_battery_mv)
+            print(f"  Battery: {deep_sleep_battery_mv}mV (VREFINT > {vref_thresh})")
+        else:
+            print(f"  Battery: disabled")
+        wp, wn = ADC_CHANNEL_MAP[range_channel]
+        print(f"  Wake pin: P{wp}{wn} (rising edge, pull-down)")
     print()
     print(f"Ranges (12-bit ADC, 0-4095):")
     print(f"  HIGH: {high_range[0]}-{high_range[1]}")
     print(f"  MID:  {mid_range[0]}-{mid_range[1]}")
     print(f"  LOW:  {low_range[0]}-{low_range[1]}")
     print()
+
+    # Validate: battery threshold requires VREFINT in scan group
+    if deep_sleep_battery_mv > 0 and 12 not in adc_channels:
+        raise ValueError(
+            "Deep sleep battery threshold requires VREFINT (CH12) in channel list"
+        )
+
+    # Derive wake pin from range-check ADC channel
+    if range_channel in ADC_CHANNEL_MAP:
+        wake_port, wake_pin = ADC_CHANNEL_MAP[range_channel]
+    else:
+        raise ValueError(
+            f"Range channel {range_channel} is an internal channel and cannot "
+            f"be used as a wake pin"
+        )
 
     # Generate config header
     print("Generating config header...")
@@ -481,7 +539,11 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         om_port, om_pin, output_mid_active,
         ol_port, ol_pin, output_low_active,
         high_range, mid_range, low_range,
-        sysclk_hz
+        sysclk_hz,
+        deep_sleep_timeout_hours=deep_sleep_timeout_hours,
+        deep_sleep_battery_mv=deep_sleep_battery_mv,
+        wake_pin=wake_pin,
+        wake_port=wake_port,
     )
     print("  Config header generated")
     print()
@@ -586,6 +648,15 @@ Examples:
 
   # Save build artifacts
   python adc_monitor_generator.py --save-output ./build
+
+  # Deep sleep after 8 hours
+  python adc_monitor_generator.py --deep-sleep-timeout 8
+
+  # Deep sleep when battery drops to 3.9V
+  python adc_monitor_generator.py --deep-sleep-battery 3900
+
+  # Both triggers
+  python adc_monitor_generator.py --deep-sleep-timeout 8 --deep-sleep-battery 3900
         """
     )
 
@@ -621,6 +692,11 @@ Examples:
     parser.add_argument('--output-hex', action='store_true',
                         help='Print shellcode as hex')
 
+    parser.add_argument('--deep-sleep-timeout', type=float, default=0,
+                        help='Hours before entering deep sleep (0 = disabled, e.g. 8)')
+    parser.add_argument('--deep-sleep-battery', type=int, default=0,
+                        help='Battery voltage threshold in mV for deep sleep (0 = disabled, e.g. 3900)')
+
     args = parser.parse_args()
 
     sysclk_hz = int(args.sysclk_mhz * 1e6)
@@ -643,6 +719,8 @@ Examples:
         ram_address=args.ram_addr,
         sysclk_hz=sysclk_hz,
         save_output=args.save_output,
+        deep_sleep_timeout_hours=args.deep_sleep_timeout,
+        deep_sleep_battery_mv=args.deep_sleep_battery,
     )
 
     if args.output_hex:
