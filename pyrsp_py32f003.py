@@ -880,7 +880,7 @@ class PY32F003:
         """
         Resume CPU execution
         """
-        self.rsp.send(b'c')
+        self.rsp.cont()
         self._closed = True
 
     def read_pc(self):
@@ -1078,9 +1078,15 @@ class PY32F003:
         print("    ✓ CPU halted")
         print()
 
-        # Write shellcode
-        print(f"[3] Writing {len(shellcode)} bytes to 0x{ram_address:08X}...")
-        self.rsp.store(shellcode, ram_address)
+        # Write shellcode in 256-byte chunks to avoid filling the
+        # GDB remote serial protocol buffer and timing out.
+        chunk_size = 256
+        print(f"[3] Writing {len(shellcode)} bytes to 0x{ram_address:08X} ({chunk_size}B chunks)...")
+        for offset in range(0, len(shellcode), chunk_size):
+            chunk = shellcode[offset:offset + chunk_size]
+            addr = ram_address + offset
+            hex_data = chunk.hex().encode('ascii')
+            self.rsp.fetchOK(b'M%x,%x:%s' % (addr, len(chunk), hex_data))
 
         # Verify
         verify = self.dump_memory(ram_address, len(shellcode))
