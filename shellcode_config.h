@@ -40,7 +40,7 @@
 #define SYSCLK_HZ           24000000
 
 // Deep sleep configuration
-#define DEEP_SLEEP_TIMEOUT_TICKS  3600U  // 0.1h at 10Hz
+#define DEEP_SLEEP_TIMEOUT_TICKS  288000U  // 8.0h at 10Hz
 #define DEEP_SLEEP_BATTERY_MV     0  // disabled
 #define DEEP_SLEEP_VREFINT_THRESHOLD 0
 #define WAKE_PIN_NUM        2  // PA2
