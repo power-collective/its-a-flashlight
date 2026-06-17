@@ -101,9 +101,12 @@ Or read RAM/peripherals straight from the CLI:
 probe-rs read --protocol swd --speed 1000 --chip py32f030x8 b32 0x200012c4 1
 ```
 
+## License
+
+BSD 3-Clause — see [`LICENSE`](LICENSE). Have fun, kids.
+
 ## Credits
 
 `py32f0xx.h` is a third-party PY32F0xx device header (a merge of CMSIS
 `core_cm0plus.h` and the Puya device header, with modifications by Stefan
-Wagner). It carries its own licensing; all other code in this repository is
-original.
+Wagner) and carries its own licensing.
