@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+
+# Generated shellcode artifacts
+shellcode.bin
+shellcode.elf
+build/
+
+# Rust build output
+live-tools/target/
