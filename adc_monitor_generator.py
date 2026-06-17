@@ -144,7 +144,8 @@ def generate_config_header(channels: List[int],
                            deep_sleep_timeout_hours: float = 0,
                            deep_sleep_battery_mv: int = 0,
                            wake_pin: int = 2,
-                           wake_port: str = 'A') -> str:
+                           wake_port: str = 'A',
+                           pwm_mode: bool = False) -> str:
     """Generate shellcode_config.h with all build-specific defines."""
 
     has_low = output_low_port is not None
@@ -224,7 +225,39 @@ def generate_config_header(channels: List[int],
         "// Timing",
         f"#define SYSCLK_HZ           {sysclk_hz}",
         "",
+        "// PWM mode (TIM1 CH2 on PB3, CH4 on PA11)",
+        f"#define PWM_MODE            {'1' if pwm_mode else '0'}",
     ]
+
+    if pwm_mode:
+        # 24MHz / (PSC+1) / (ARR+1) = PWM frequency
+        # PSC=23 -> 1MHz tick, ARR=999 -> 1kHz PWM (1ms period)
+        # At 5% duty: 50us on-time — plenty for pFET gate switching
+        pwm_psc = 23
+        pwm_arr = 999
+        pwm_ccr_high = 500   # 50% duty (500/1000)
+        pwm_ccr_mid = 50     # 5% duty (50/1000)
+        lines += [
+            f"#define PWM_PSC             {pwm_psc}U    // 24MHz / 24 = 1MHz tick",
+            f"#define PWM_ARR             {pwm_arr}U    // 1MHz / 1000 = 1kHz PWM",
+            f"#define PWM_CCR_HIGH        {pwm_ccr_high}U   // 50% duty (switch HIGH)",
+            f"#define PWM_CCR_MID         {pwm_ccr_mid}U    // 5% duty (switch MID)",
+            f"#define PWM_CCR_OFF         0U      // 0% duty (switch OFF)",
+            "",
+            "// PWM frequency adjustment notes:",
+            "//   f_PWM = SYSCLK_HZ / (PWM_PSC + 1) / (PWM_ARR + 1)",
+            "//   1kHz (default):  PSC=23, ARR=999  -> 1000 duty steps, 1ms period",
+            "//   10kHz:           PSC=23, ARR=99   -> 100 duty steps, 100us period",
+            "//   40kHz:           PSC=0,  ARR=599  -> 600 duty steps, 25us period",
+            "//   100Hz:           PSC=23, ARR=9999 -> 10000 duty steps, 10ms period",
+            "//   Higher freq = less audible whine but shorter gate on-time.",
+            "//   At 5% duty, on-time = period * 0.05. Ensure this exceeds",
+            "//   gate RC time constant (typ. ~1us for small SOT23 pFETs).",
+            "//   Scale CCR values proportionally when changing ARR.",
+            "",
+        ]
+    else:
+        lines.append("")
 
     # Deep sleep configuration
     # TIM3 runs at 10Hz, so ticks = hours * 3600 * 10
@@ -419,7 +452,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
                                     sysclk_hz: int = DEFAULT_SYSCLK_HZ,
                                     save_output: Optional[str] = None,
                                     deep_sleep_timeout_hours: float = 0,
-                                    deep_sleep_battery_mv: int = 0) -> bytes:
+                                    deep_sleep_battery_mv: int = 0,
+                                    pwm_mode: bool = False) -> bytes:
     """
     Generate ADC monitor shellcode with multi-channel scan and ring buffer.
 
@@ -509,6 +543,16 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
             print(f"  Battery: disabled")
         wp, wn = ADC_CHANNEL_MAP[range_channel]
         print(f"  Wake pin: P{wp}{wn} (rising edge, pull-down)")
+    if pwm_mode:
+        print()
+        print(f"PWM Mode:")
+        print(f"  TIM1 CH2 (PB3, AF1) — heater output, inverted polarity")
+        print(f"  TIM1 CH4 (PA11, AF2) — held at 0% duty (inactive)")
+        print(f"  Frequency: 1kHz (PSC=23, ARR=999, 1ms period)")
+        print(f"  Duty mapping:")
+        print(f"    Switch OFF  (ADC {low_range[0]}-{low_range[1]}) -> 0% (CCR2=0)")
+        print(f"    Switch MID  (ADC {mid_range[0]}-{mid_range[1]}) -> 5% (CCR2=50, 50us on)")
+        print(f"    Switch HIGH (ADC {high_range[0]}-{high_range[1]}) -> 50% (CCR2=500, 500us on)")
     print()
     print(f"Ranges (12-bit ADC, 0-4095):")
     print(f"  HIGH: {high_range[0]}-{high_range[1]}")
@@ -544,6 +588,7 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         deep_sleep_battery_mv=deep_sleep_battery_mv,
         wake_pin=wake_pin,
         wake_port=wake_port,
+        pwm_mode=pwm_mode,
     )
     print("  Config header generated")
     print()
@@ -696,6 +741,10 @@ Examples:
     parser.add_argument('--deep-sleep-battery', type=int, default=0,
                         help='Battery voltage threshold in mV for deep sleep (0 = disabled, e.g. 3900)')
 
+    parser.add_argument('--pwm-mode', action='store_true',
+                        help='Use TIM1 PWM on PB3 (CH2) and PA11 (CH4) instead of GPIO bang. '
+                             'Switch position controls duty cycle: OFF=0%%, MID=5%%, HIGH=50%%')
+
     args = parser.parse_args()
 
     sysclk_hz = int(args.sysclk_mhz * 1e6)
@@ -720,6 +769,7 @@ Examples:
         save_output=args.save_output,
         deep_sleep_timeout_hours=args.deep_sleep_timeout,
         deep_sleep_battery_mv=args.deep_sleep_battery,
+        pwm_mode=args.pwm_mode,
     )
 
     if args.output_hex:

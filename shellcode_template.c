@@ -196,6 +196,86 @@ static inline void adc_start(void) {
 }
 
 // =============================================================================
+// TIM1 PWM Configuration (PB3 = CH2 AF1, PA11 = CH4 AF2)
+// =============================================================================
+
+#if PWM_MODE
+
+static void __attribute__((noinline)) tim1_pwm_init(void) {
+    // Enable TIM1 clock (APB2)
+    RCC->APBENR2 |= RCC_APBENR2_TIM1EN;
+    for (volatile int i = 0; i < 100; i++);
+
+    // Configure PB3 as AF1 (TIM1_CH2)
+    // MODER[7:6] = 10 (alternate function)
+    {
+        GPIO_TypeDef *gpiob = GPIOB;
+        uint32_t moder = gpiob->MODER;
+        moder &= ~(3U << (3 * 2));
+        moder |= (2U << (3 * 2));
+        gpiob->MODER = moder;
+        // AFRL AFSEL3[15:12] = 1 (AF1)
+        uint32_t afrl = gpiob->AFR[0];
+        afrl &= ~(0xFU << (3 * 4));
+        afrl |= (1U << (3 * 4));
+        gpiob->AFR[0] = afrl;
+    }
+
+    // Configure PA11 as AF2 (TIM1_CH4)
+    // MODER[23:22] = 10 (alternate function)
+    {
+        GPIO_TypeDef *gpioa = GPIOA;
+        uint32_t moder = gpioa->MODER;
+        moder &= ~(3U << (11 * 2));
+        moder |= (2U << (11 * 2));
+        gpioa->MODER = moder;
+        // AFRH AFSEL11[15:12] = 2 (AF2)
+        uint32_t afrh = gpioa->AFR[1];
+        afrh &= ~(0xFU << ((11 - 8) * 4));
+        afrh |= (2U << ((11 - 8) * 4));
+        gpioa->AFR[1] = afrh;
+    }
+
+    // TIM1 configuration: PSC, ARR
+    TIM1->PSC = PWM_PSC;
+    TIM1->ARR = PWM_ARR;
+
+    // CH2: PWM mode 1 (OC2M = 110), preload enable (OC2PE = 1)
+    uint32_t ccmr1 = TIM1->CCMR1;
+    ccmr1 &= ~(TIM_CCMR1_OC2M | TIM_CCMR1_OC2PE);
+    ccmr1 |= (0x6U << TIM_CCMR1_OC2M_Pos) | TIM_CCMR1_OC2PE;
+    TIM1->CCMR1 = ccmr1;
+
+    // CH4: PWM mode 1 (OC4M = 110), preload enable (OC4PE = 1)
+    uint32_t ccmr2 = TIM1->CCMR2;
+    ccmr2 &= ~(TIM_CCMR2_OC4M | TIM_CCMR2_OC4PE);
+    ccmr2 |= (0x6U << TIM_CCMR2_OC4M_Pos) | TIM_CCMR2_OC4PE;
+    TIM1->CCMR2 = ccmr2;
+
+    // Initial duty: 0% on both channels
+    TIM1->CCR2 = PWM_CCR_OFF;
+    TIM1->CCR4 = PWM_CCR_OFF;
+
+    // CCER: enable CH2 and CH4, inverted polarity (CC2P=1, CC4P=1)
+    // Inverted: higher CCR = more time with pin LOW = more pFET conduction
+    uint32_t ccer = TIM1->CCER;
+    ccer |= TIM_CCER_CC2E | TIM_CCER_CC2P;   // CH2 enable, inverted
+    ccer |= TIM_CCER_CC4E | TIM_CCER_CC4P;   // CH4 enable, inverted
+    TIM1->CCER = ccer;
+
+    // BDTR: MOE = 1 (main output enable, required for TIM1)
+    TIM1->BDTR |= TIM_BDTR_MOE;
+
+    // CR1: ARPE (auto-reload preload), CEN (counter enable)
+    TIM1->CR1 |= TIM_CR1_ARPE | TIM_CR1_CEN;
+
+    // Force update event to load shadow registers
+    TIM1->EGR = TIM_EGR_UG;
+}
+
+#endif /* PWM_MODE */
+
+// =============================================================================
 // GPIO Output Helpers
 // =============================================================================
 
@@ -260,6 +340,17 @@ void TIM3_IRQHandler(void) {
 
     adc_range_state = in_high ? 3 : (in_mid ? 2 : (in_low ? 1 : 0));
 
+#if PWM_MODE
+    // PWM mode: update TIM1 CH2 duty cycle based on switch position
+    if (in_high) {
+        TIM1->CCR2 = PWM_CCR_HIGH;
+    } else if (in_mid) {
+        TIM1->CCR2 = PWM_CCR_MID;
+    } else {
+        TIM1->CCR2 = PWM_CCR_OFF;
+    }
+#else
+    // GPIO bang mode: set/clear output pins directly
     // HIGH_RANGE output
     if (in_high) {
         gpio_set(OUTPUT_HIGH_GPIO_BASE, OUTPUT_HIGH_PIN, OUTPUT_HIGH_ACTIVE);
@@ -282,6 +373,7 @@ void TIM3_IRQHandler(void) {
         gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
     }
 #endif
+#endif /* PWM_MODE */
 
     // ---- Deep sleep trigger checks ----
 
@@ -403,12 +495,20 @@ static void __attribute__((noinline)) enter_deep_sleep(void) {
     NVIC->ICER[0] = (1U << TIM3_IRQn);
     NVIC->ICPR[0] = (1U << TIM3_IRQn);
 
-    // -- 2. Set output GPIOs inactive (high for active-low) --
+    // -- 2. Set outputs inactive --
+#if PWM_MODE
+    // Stop TIM1 PWM: zero duty, then disable
+    TIM1->CCR2 = 0;
+    TIM1->CCR4 = 0;
+    TIM1->CR1 &= ~TIM_CR1_CEN;
+    TIM1->BDTR &= ~TIM_BDTR_MOE;
+#else
     gpio_clear(OUTPUT_HIGH_GPIO_BASE, OUTPUT_HIGH_PIN, OUTPUT_HIGH_ACTIVE);
     gpio_clear(OUTPUT_MID_GPIO_BASE, OUTPUT_MID_PIN, OUTPUT_MID_ACTIVE);
 #if HAS_LOW_RANGE_GPIO
     gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
 #endif
+#endif /* PWM_MODE */
 
     // -- 3. Reconfigure wake pin from analog to digital input --
     // MODER = 00 (input), pull direction set after reading pin state
@@ -458,6 +558,9 @@ static void __attribute__((noinline)) enter_deep_sleep(void) {
 
     // -- 5. Disable unused peripheral clocks --
     RCC->APBENR2 &= ~RCC_APBENR2_ADCEN;
+#if PWM_MODE
+    RCC->APBENR2 &= ~RCC_APBENR2_TIM1EN;
+#endif
     RCC->APBENR1 &= ~RCC_APBENR1_TIM3EN;
     RCC->AHBENR &= ~RCC_AHBENR_DMAEN;
 
@@ -519,6 +622,11 @@ static void __attribute__((noinline)) post_wake_resume(void) {
     // Re-init TIM3 (also re-enables NVIC for TIM3)
     timer_init_100ms();
 
+#if PWM_MODE
+    // Re-init TIM1 PWM (re-enables clock, configures pins, starts timer)
+    tim1_pwm_init();
+#endif
+
     // Restart ADC conversions
     adc_start();
 
@@ -538,8 +646,17 @@ static void __attribute__((noinline)) post_wake_resume(void) {
 
 __attribute__((naked, noreturn, section(".text.entry"))) void
 shellcode_entry(void) {
-    __asm__ volatile("ldr r0, =0x20001800\n"
+    // Stack at the top of the 8KB SRAM (grows down). 0x20001800 left only
+    // ~1KB above BSS end (~0x200013CC) and the RAM vector table (0x20001200),
+    // so deep init / ISR nesting could overflow the stack into the vector
+    // table and BSS, corrupting handler pointers. 0x20002000 (true SRAM top,
+    // matching the loader's vector-table SP) gives ~3KB of headroom.
+    // Ensure interrupts are globally enabled. When injected, the original
+    // firmware's reset had already cleared PRIMASK; on a cold flash-boot we
+    // reach here via the loader's copy stub and must not rely on that.
+    __asm__ volatile("ldr r0, =0x20002000\n"
                      "mov sp, r0\n"
+                     "cpsie i\n"
                      "bl shellcode_main\n"
                      "1: b 1b\n" ::
                          : "r0");
@@ -565,17 +682,27 @@ __attribute__((noreturn)) void shellcode_main(void) {
     // Configure HSI to 24MHz using factory calibration
     configure_hsi_24mhz();
 
-    // Enable GPIO clocks for all output ports
+    // Enable GPIO clocks for output ports
     uint32_t rcc_iopenr = RCC->IOPENR;
+#if PWM_MODE
+    // PWM mode needs GPIOA (PA11) and GPIOB (PB3) clocks
+    rcc_iopenr |= (1U << 0);  // GPIOA
+    rcc_iopenr |= (1U << 1);  // GPIOB
+#else
     rcc_iopenr |= (1U << OUTPUT_HIGH_CLOCK_BIT);
     rcc_iopenr |= (1U << OUTPUT_MID_CLOCK_BIT);
 #if HAS_LOW_RANGE_GPIO
     rcc_iopenr |= (1U << OUTPUT_LOW_CLOCK_BIT);
 #endif
+#endif
     RCC->IOPENR = rcc_iopenr;
     for (volatile int i = 0; i < 1000; i++)
         ;
 
+#if PWM_MODE
+    // Initialize TIM1 PWM on PB3 (CH2) and PA11 (CH4)
+    tim1_pwm_init();
+#else
     // Configure HIGH_RANGE output pin (MODER = 01 for output)
     GPIO_TypeDef *gpio;
     uint32_t moder_val;
@@ -608,6 +735,7 @@ __attribute__((noreturn)) void shellcode_main(void) {
 #if HAS_LOW_RANGE_GPIO
     gpio_clear(OUTPUT_LOW_GPIO_BASE, OUTPUT_LOW_PIN, OUTPUT_LOW_ACTIVE);
 #endif
+#endif /* PWM_MODE */
 
     // Initialize ADC (configures but doesn't start conversions yet)
     adc_init();

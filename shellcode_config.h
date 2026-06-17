@@ -39,6 +39,25 @@
 // Timing
 #define SYSCLK_HZ           24000000
 
+// PWM mode (TIM1 CH2 on PB3, CH4 on PA11)
+#define PWM_MODE            1
+#define PWM_PSC             23U    // 24MHz / 24 = 1MHz tick
+#define PWM_ARR             999U    // 1MHz / 1000 = 1kHz PWM
+#define PWM_CCR_HIGH        500U   // 50% duty (switch HIGH)
+#define PWM_CCR_MID         50U    // 5% duty (switch MID)
+#define PWM_CCR_OFF         0U      // 0% duty (switch OFF)
+
+// PWM frequency adjustment notes:
+//   f_PWM = SYSCLK_HZ / (PWM_PSC + 1) / (PWM_ARR + 1)
+//   1kHz (default):  PSC=23, ARR=999  -> 1000 duty steps, 1ms period
+//   10kHz:           PSC=23, ARR=99   -> 100 duty steps, 100us period
+//   40kHz:           PSC=0,  ARR=599  -> 600 duty steps, 25us period
+//   100Hz:           PSC=23, ARR=9999 -> 10000 duty steps, 10ms period
+//   Higher freq = less audible whine but shorter gate on-time.
+//   At 5% duty, on-time = period * 0.05. Ensure this exceeds
+//   gate RC time constant (typ. ~1us for small SOT23 pFETs).
+//   Scale CCR values proportionally when changing ARR.
+
 // Deep sleep configuration
 #define DEEP_SLEEP_TIMEOUT_TICKS  288000U  // 8.0h at 10Hz
 #define DEEP_SLEEP_BATTERY_MV     0  // disabled
