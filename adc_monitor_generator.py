@@ -131,6 +131,39 @@ def generate_adc_pin_config_code(channels: List[int]) -> str:
     return '\n'.join(lines)
 
 
+def generate_indicator_lut(arr: int, num_entries: int, brightness_divisor: int = 10,
+                           gamma: float = 2.2) -> List[int]:
+    """Generate a gamma-corrected triangle wave LUT scaled to ARR / brightness_divisor.
+
+    Linear triangle ramp is passed through gamma correction (x^gamma) so that
+    perceived brightness fades linearly despite logarithmic human vision.
+    Ported from rtc-switch-monitor.
+    """
+    peak = arr // brightness_divisor
+    half = num_entries // 2
+    lut = []
+    for i in range(num_entries):
+        if half <= 1:
+            lut.append(0)
+            continue
+        if i < half:
+            t = i / (half - 1)
+        else:
+            t = (half - 1 - (i - half)) / (half - 1)
+        corrected = t ** gamma
+        lut.append(int(corrected * peak + 0.5))
+    return lut
+
+
+# TIM1 channel / AF mapping for indicator-capable pins on PY32F030.
+# These are the same two pins used for the PWM range output, so the indicator
+# must take whichever channel the range output does not (range output is CH2).
+INDICATOR_PIN_MAP = {
+    ('B', 3):  {'channel': 2, 'af': 1},   # PB3 = TIM1_CH2, AF1
+    ('A', 11): {'channel': 4, 'af': 2},   # PA11 = TIM1_CH4, AF2
+}
+
+
 def generate_config_header(channels: List[int],
                            range_channel: int,
                            output_high_port: str, output_high_pin: int, output_high_active: int,
@@ -145,7 +178,13 @@ def generate_config_header(channels: List[int],
                            deep_sleep_battery_mv: int = 0,
                            wake_pin: int = 2,
                            wake_port: str = 'A',
-                           pwm_mode: bool = False) -> str:
+                           pwm_mode: bool = False,
+                           indicator_port: Optional[str] = None,
+                           indicator_pin: Optional[int] = None,
+                           indicator_active_low: int = 1,
+                           indicator_speed: float = 0.1,
+                           indicator_warning_mv: int = 0,
+                           indicator_low_mv: int = 0) -> str:
     """Generate shellcode_config.h with all build-specific defines."""
 
     has_low = output_low_port is not None
@@ -276,6 +315,75 @@ def generate_config_header(channels: List[int],
         f"#define WAKE_PIN_NUM        {wake_pin}  // P{wake_port}{wake_pin}",
         f"#define WAKE_PIN_GPIO_BASE  GPIO{wake_port}_BASE  // Port {wake_port}",
         f"#define WAKE_PIN_PORT_NUM   {ord(wake_port) - ord('A')}  // 0=A, 1=B, 5=F",
+        "",
+    ]
+
+    # Indicator LED configuration (ported from rtc-switch-monitor).
+    # Drives the unused TIM1 channel (range output uses CH2/PB3) as a
+    # gamma-corrected breathing "finder"/heartbeat LED. Breathes faster as the
+    # battery drains; goes solid before deep sleep.
+    has_indicator = indicator_port is not None
+    lines += [
+        "// Indicator LED configuration",
+        f"#define HAS_INDICATOR       {'1' if has_indicator else '0'}",
+    ]
+
+    if has_indicator:
+        ind_info = INDICATOR_PIN_MAP[(indicator_port, indicator_pin)]
+        ind_channel = ind_info['channel']
+        ind_af = ind_info['af']
+
+        # Share the PWM timebase with the range output (1kHz: PSC=23, ARR=999)
+        pwm_psc = 23
+        pwm_arr = 999
+
+        # Triangle LUT with gamma correction, 10x dimmed
+        ind_brightness_div = 10
+        ind_max_duty = pwm_arr // ind_brightness_div
+        ind_lut_size = 60
+        ind_lut = generate_indicator_lut(pwm_arr, ind_lut_size, ind_brightness_div)
+
+        # Prescale: at 10Hz ISR, advance LUT index every N ticks.
+        # period = lut_size * prescale / 10Hz = 1/speed
+        tim3_hz = 10
+        ind_prescale = max(1, round(1.0 / (indicator_speed * ind_lut_size) * tim3_hz))
+        ind_period_s = ind_lut_size * ind_prescale / tim3_hz
+
+        # Battery-rate breathing thresholds (faster breath as VCC drops).
+        # VREFINT raw > threshold means VCC < target_mv.
+        warning_vrefint = int(4914000 / indicator_warning_mv) if indicator_warning_mv > 0 else 0
+        low_vrefint = int(4914000 / indicator_low_mv) if indicator_low_mv > 0 else 0
+
+        lines += [
+            f"#define INDICATOR_PIN_NUM       {indicator_pin}  // P{indicator_port}{indicator_pin}",
+            f"#define INDICATOR_GPIO_BASE     GPIO{indicator_port}_BASE",
+            f"#define INDICATOR_PIN_CLOCK_BIT {ord(indicator_port) - ord('A')}",
+            f"#define INDICATOR_ACTIVE_LOW    {indicator_active_low}",
+            f"#define INDICATOR_TIM1_CHANNEL  {ind_channel}",
+            f"#define INDICATOR_AF_NUM        {ind_af}",
+            f"#define INDICATOR_PWM_PSC       {pwm_psc}U    // 24MHz / 24 = 1MHz tick",
+            f"#define INDICATOR_PWM_ARR       {pwm_arr}U    // 1MHz / 1000 = 1kHz PWM",
+            f"#define INDICATOR_MAX_DUTY      {ind_max_duty}U    // peak brightness (ARR/{ind_brightness_div})",
+            f"#define INDICATOR_LUT_SIZE      {ind_lut_size}",
+            f"#define INDICATOR_PRESCALE      {ind_prescale}U    // LUT advance every {ind_prescale} ticks ({ind_period_s:.1f}s cycle)",
+            f"#define INDICATOR_WARNING_VREFINT_THRESHOLD {warning_vrefint}"
+                + (f"  // VREFINT > {warning_vrefint} means VCC < {indicator_warning_mv}mV -> 2x breath"
+                   if warning_vrefint else "  // disabled"),
+            f"#define INDICATOR_LOW_VREFINT_THRESHOLD     {low_vrefint}"
+                + (f"  // VREFINT > {low_vrefint} means VCC < {indicator_low_mv}mV -> 4x breath"
+                   if low_vrefint else "  // disabled"),
+            "",
+            f"// Gamma-corrected triangle wave LUT ({indicator_speed}Hz, {ind_period_s:.1f}s period, prescale={ind_prescale})",
+            "static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {",
+        ]
+        for row_start in range(0, ind_lut_size, 10):
+            row = ind_lut[row_start:row_start + 10]
+            lines.append("    " + ", ".join(f"{v:4d}" for v in row) + ",")
+        lines += [
+            "};",
+        ]
+
+    lines += [
         "",
         "// ADC pin configuration (generated)",
         "static inline void adc_configure_pins(void) {",
@@ -453,7 +561,12 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
                                     save_output: Optional[str] = None,
                                     deep_sleep_timeout_hours: float = 0,
                                     deep_sleep_battery_mv: int = 0,
-                                    pwm_mode: bool = False) -> bytes:
+                                    pwm_mode: bool = False,
+                                    indicator_pin: Optional[str] = None,
+                                    indicator_active_low: bool = True,
+                                    indicator_speed: float = 0.1,
+                                    indicator_warning_mv: int = 0,
+                                    indicator_low_mv: int = 0) -> bytes:
     """
     Generate ADC monitor shellcode with multi-channel scan and ring buffer.
 
@@ -476,6 +589,13 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         save_output: Optional directory to save build artifacts
         deep_sleep_timeout_hours: Hours before entering deep sleep (0 = disabled)
         deep_sleep_battery_mv: Battery voltage threshold in mV (0 = disabled)
+        indicator_pin: GPIO for the breathing indicator LED PWM ("PA11" or "PB3").
+            Must be the TIM1 channel NOT used by the range output (CH2/PB3).
+            Requires --pwm-mode. None to disable.
+        indicator_active_low: True = PWM drives a pFET gate (inverted polarity)
+        indicator_speed: Base breathing frequency in Hz (default 0.1 = 10s cycle)
+        indicator_warning_mv: VCC below this -> breathe 2x faster (0 = disabled)
+        indicator_low_mv: VCC below this -> breathe 4x faster (0 = disabled)
 
     Returns:
         Shellcode as bytes
@@ -508,6 +628,34 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
     oh_name = f"P{oh_port}{oh_pin}"
     om_name = f"P{om_port}{om_pin}"
     ol_name = f"P{ol_port}{ol_pin}" if ol_port else "None"
+
+    # Parse and validate the indicator pin.
+    ind_port = ind_pin = None
+    if indicator_pin is not None:
+        if not pwm_mode:
+            raise ValueError(
+                "Indicator LED requires --pwm-mode (it shares the TIM1 timer "
+                "with the range output)"
+            )
+        ind_port, ind_pin = parse_pin_spec(indicator_pin)
+        if (ind_port, ind_pin) not in INDICATOR_PIN_MAP:
+            supported = ', '.join(f"P{p}{n}" for (p, n) in INDICATOR_PIN_MAP)
+            raise ValueError(
+                f"Indicator pin P{ind_port}{ind_pin} is not supported for TIM1 PWM. "
+                f"Supported: {supported}"
+            )
+        # The range output is driven on TIM1 CH2 (PB3); the indicator must take
+        # the other channel so the two never fight over a CCR.
+        if INDICATOR_PIN_MAP[(ind_port, ind_pin)]['channel'] == 2:
+            raise ValueError(
+                f"Indicator pin P{ind_port}{ind_pin} (TIM1_CH2) collides with the "
+                f"PWM range output on PB3. Use PA11 (TIM1_CH4) for the indicator."
+            )
+        if indicator_low_mv and 12 not in adc_channels:
+            raise ValueError(
+                "Indicator battery-rate breathing requires VREFINT (CH12) in the "
+                "channel list"
+            )
 
     sorted_channels = sorted(adc_channels)
 
@@ -553,6 +701,18 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         print(f"    Switch OFF  (ADC {low_range[0]}-{low_range[1]}) -> 0% (CCR2=0)")
         print(f"    Switch MID  (ADC {mid_range[0]}-{mid_range[1]}) -> 5% (CCR2=50, 50us on)")
         print(f"    Switch HIGH (ADC {high_range[0]}-{high_range[1]}) -> 50% (CCR2=500, 500us on)")
+    if indicator_pin is not None:
+        ind_ch = INDICATOR_PIN_MAP[(ind_port, ind_pin)]['channel']
+        print()
+        print(f"Indicator LED:")
+        print(f"  Pin: P{ind_port}{ind_pin} (TIM1_CH{ind_ch})")
+        print(f"  Polarity: {'inverted (active-low/pFET)' if indicator_active_low else 'normal (active-high)'}")
+        print(f"  Base breathe: {indicator_speed}Hz heartbeat (finder when switch OFF/LOW)")
+        if indicator_warning_mv:
+            print(f"  Warning: VCC < {indicator_warning_mv}mV -> 2x breathe rate")
+        if indicator_low_mv:
+            print(f"  Low:     VCC < {indicator_low_mv}mV -> 4x breathe rate")
+        print(f"  Deep sleep: solid on (static GPIO)")
     print()
     print(f"Ranges (12-bit ADC, 0-4095):")
     print(f"  HIGH: {high_range[0]}-{high_range[1]}")
@@ -589,6 +749,12 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         wake_pin=wake_pin,
         wake_port=wake_port,
         pwm_mode=pwm_mode,
+        indicator_port=ind_port,
+        indicator_pin=ind_pin,
+        indicator_active_low=1 if indicator_active_low else 0,
+        indicator_speed=indicator_speed,
+        indicator_warning_mv=indicator_warning_mv,
+        indicator_low_mv=indicator_low_mv,
     )
     print("  Config header generated")
     print()
@@ -630,6 +796,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
     print("  adc_last_value    - last range-checked value (u16)")
     print("  adc_isr_count     - TIM3 ISR tick count (u32)")
     print("  adc_range_state   - current range (0=none,1=low,2=mid,3=high)")
+    if indicator_pin is not None:
+        print("  indicator_lut_index  - current breathing LUT position (u8)")
     print()
 
     return shellcode
@@ -745,6 +913,21 @@ Examples:
                         help='Use TIM1 PWM on PB3 (CH2) and PA11 (CH4) instead of GPIO bang. '
                              'Switch position controls duty cycle: OFF=0%%, MID=5%%, HIGH=50%%')
 
+    parser.add_argument('--indicator-pin', type=str, default=None,
+                        help='GPIO for the breathing indicator LED (PWM mode only). '
+                             'The range output uses TIM1_CH2/PB3, so the indicator must '
+                             'use PA11 (TIM1_CH4). Default: disabled')
+    parser.add_argument('--indicator-active-high', action='store_true',
+                        help='Indicator PWM is active-HIGH (default: active-LOW for pFET gate)')
+    parser.add_argument('--indicator-speed', type=float, default=0.1,
+                        help='Base indicator breathing frequency in Hz (default: 0.1 = 10s cycle)')
+    parser.add_argument('--indicator-warning-mv', type=int, default=3500,
+                        help='VCC below this (mV) breathes 2x faster (0 = disabled). '
+                             'Default: 3500 (1S LiPo warning). Needs VREFINT (CH12)')
+    parser.add_argument('--indicator-low-mv', type=int, default=3300,
+                        help='VCC below this (mV) breathes 4x faster (0 = disabled). '
+                             'Default: 3300 (1S LiPo low). Needs VREFINT (CH12)')
+
     args = parser.parse_args()
 
     sysclk_hz = int(args.sysclk_mhz * 1e6)
@@ -770,6 +953,11 @@ Examples:
         deep_sleep_timeout_hours=args.deep_sleep_timeout,
         deep_sleep_battery_mv=args.deep_sleep_battery,
         pwm_mode=args.pwm_mode,
+        indicator_pin=args.indicator_pin,
+        indicator_active_low=not args.indicator_active_high,
+        indicator_speed=args.indicator_speed,
+        indicator_warning_mv=args.indicator_warning_mv,
+        indicator_low_mv=args.indicator_low_mv,
     )
 
     if args.output_hex:

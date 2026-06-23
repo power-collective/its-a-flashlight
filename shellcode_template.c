@@ -103,6 +103,13 @@ volatile uint8_t sleep_state = 0;      // 0=active, 1=sleeping (for SWD host)
 volatile uint8_t vrefint_low_count = 0; // consecutive low-battery readings
 #endif
 
+// Indicator LED state (breathing finder/heartbeat on the unused TIM1 channel)
+#if HAS_INDICATOR
+volatile uint8_t indicator_lut_index = 0;     // current position in triangle LUT
+volatile uint8_t indicator_lut_prescale = INDICATOR_PRESCALE; // ticks per LUT advance
+volatile uint8_t indicator_lut_counter = 0;   // prescaler countdown
+#endif
+
 // RAM vector table - must be aligned to 256 bytes for 48-entry vector table
 __attribute__((section(".bss"), aligned(256))) uint32_t ram_vector_table[48];
 
@@ -276,6 +283,78 @@ static void __attribute__((noinline)) tim1_pwm_init(void) {
 #endif /* PWM_MODE */
 
 // =============================================================================
+// Indicator LED (breathing finder/heartbeat on the unused TIM1 channel)
+// =============================================================================
+// The range output owns TIM1_CH2 (PB3). The indicator drives the other channel
+// (CH4 / PA11). TIM1 itself is already clocked, configured and running from
+// tim1_pwm_init(); here we only set up the indicator's own channel + pin.
+
+#if HAS_INDICATOR
+
+static void __attribute__((noinline)) indicator_init(void) {
+    // Configure indicator pin as alternate function for its TIM1 channel.
+#if INDICATOR_TIM1_CHANNEL == 4
+    // PA11 = TIM1_CH4, AF2
+    {
+        GPIO_TypeDef *gpio = GPIOA;
+        uint32_t moder = gpio->MODER;
+        moder &= ~(3U << (INDICATOR_PIN_NUM * 2));
+        moder |= (2U << (INDICATOR_PIN_NUM * 2));  // AF mode
+        gpio->MODER = moder;
+        uint32_t afrh = gpio->AFR[1];
+        afrh &= ~(0xFU << ((INDICATOR_PIN_NUM - 8) * 4));
+        afrh |= ((uint32_t)INDICATOR_AF_NUM << ((INDICATOR_PIN_NUM - 8) * 4));
+        gpio->AFR[1] = afrh;
+    }
+
+    // CH4: PWM mode 1 (OC4M = 110), preload enable
+    uint32_t ccmr2 = TIM1->CCMR2;
+    ccmr2 &= ~(TIM_CCMR2_OC4M | TIM_CCMR2_OC4PE);
+    ccmr2 |= (0x6U << TIM_CCMR2_OC4M_Pos) | TIM_CCMR2_OC4PE;
+    TIM1->CCMR2 = ccmr2;
+
+    TIM1->CCR4 = 0;  // start dark
+
+    uint32_t ccer = TIM1->CCER;
+    ccer |= TIM_CCER_CC4E;
+#if INDICATOR_ACTIVE_LOW
+    ccer |= TIM_CCER_CC4P;   // inverted polarity for pFET gate
+#else
+    ccer &= ~TIM_CCER_CC4P;
+#endif
+    TIM1->CCER = ccer;
+#endif /* INDICATOR_TIM1_CHANNEL == 4 */
+
+    // Reload shadow registers (MOE/CEN already set by tim1_pwm_init).
+    TIM1->EGR = TIM_EGR_UG;
+}
+
+static inline void indicator_set_duty(uint16_t duty) {
+#if INDICATOR_TIM1_CHANNEL == 4
+    TIM1->CCR4 = duty;
+#endif
+}
+
+// Drive the indicator solid-on as a plain push-pull GPIO output. Used before
+// deep sleep, where TIM1 is stopped and can't run the PWM breathe. The pin
+// idles in its "on" level (active-low pulls low / active-high drives high).
+static void __attribute__((noinline)) indicator_solid_on_gpio(void) {
+    GPIO_TypeDef *gpio = (GPIO_TypeDef *)INDICATOR_GPIO_BASE;
+    // Drive the on-level first so there is no glitch when MODER switches.
+#if INDICATOR_ACTIVE_LOW
+    gpio->BSRR = (1U << (INDICATOR_PIN_NUM + 16));  // pin LOW = LED on
+#else
+    gpio->BSRR = (1U << INDICATOR_PIN_NUM);         // pin HIGH = LED on
+#endif
+    uint32_t moder = gpio->MODER;
+    moder &= ~(3U << (INDICATOR_PIN_NUM * 2));
+    moder |= (1U << (INDICATOR_PIN_NUM * 2));  // general-purpose output
+    gpio->MODER = moder;
+}
+
+#endif /* HAS_INDICATOR */
+
+// =============================================================================
 // GPIO Output Helpers
 // =============================================================================
 
@@ -407,6 +486,49 @@ void TIM3_IRQHandler(void) {
         }
     }
 #endif
+
+    // ---- Indicator LED breathing (finder/heartbeat) ----
+#if HAS_INDICATOR
+    // Pick the breathe rate from battery level: faster as VCC drops.
+    // 4x at "low", 2x at "warning", 1x otherwise. Thresholds of 0 are disabled.
+#if INDICATOR_WARNING_VREFINT_THRESHOLD > 0 || INDICATOR_LOW_VREFINT_THRESHOLD > 0
+    if (adc_isr_count > 1) {
+        // VREFINT is the last channel in each ascending scan group.
+        uint16_t ind_vref_offset =
+            (pos > (ADC_NUM_CHANNELS - 1))
+                ? (pos - (ADC_NUM_CHANNELS - 1))
+                : (pos + ADC_NUM_CHANNELS - (ADC_NUM_CHANNELS - 1));
+        uint16_t ind_vref_target =
+            (idx + ADC_BUFFER_SIZE - ind_vref_offset) % ADC_BUFFER_SIZE;
+        uint16_t ind_vref = adc_buffer[ind_vref_target];
+
+        uint8_t ps = INDICATOR_PRESCALE;
+#if INDICATOR_LOW_VREFINT_THRESHOLD > 0
+        if (ind_vref > INDICATOR_LOW_VREFINT_THRESHOLD) {
+            ps = (INDICATOR_PRESCALE + 3) / 4;  // 4x speed
+        } else
+#endif
+#if INDICATOR_WARNING_VREFINT_THRESHOLD > 0
+        if (ind_vref > INDICATOR_WARNING_VREFINT_THRESHOLD) {
+            ps = (INDICATOR_PRESCALE + 1) / 2;  // 2x speed
+        } else
+#endif
+        {
+            ps = INDICATOR_PRESCALE;            // normal speed
+        }
+        if (ps < 1) ps = 1;
+        indicator_lut_prescale = ps;
+    }
+#endif /* battery-rate breathing */
+
+    // Advance the gamma triangle LUT at the (battery-adjusted) prescaler rate.
+    indicator_set_duty(indicator_lut[indicator_lut_index]);
+    if (++indicator_lut_counter >= indicator_lut_prescale) {
+        indicator_lut_counter = 0;
+        if (++indicator_lut_index >= INDICATOR_LUT_SIZE)
+            indicator_lut_index = 0;
+    }
+#endif /* HAS_INDICATOR */
 }
 
 // =============================================================================
@@ -502,6 +624,11 @@ static void __attribute__((noinline)) enter_deep_sleep(void) {
     TIM1->CCR4 = 0;
     TIM1->CR1 &= ~TIM_CR1_CEN;
     TIM1->BDTR &= ~TIM_BDTR_MOE;
+#if HAS_INDICATOR
+    // TIM1 is stopped and can't breathe in stop mode, so hold the indicator
+    // solid-on as a plain GPIO output (finder LED while asleep, ~1mA).
+    indicator_solid_on_gpio();
+#endif
 #else
     gpio_clear(OUTPUT_HIGH_GPIO_BASE, OUTPUT_HIGH_PIN, OUTPUT_HIGH_ACTIVE);
     gpio_clear(OUTPUT_MID_GPIO_BASE, OUTPUT_MID_PIN, OUTPUT_MID_ACTIVE);
@@ -625,6 +752,14 @@ static void __attribute__((noinline)) post_wake_resume(void) {
 #if PWM_MODE
     // Re-init TIM1 PWM (re-enables clock, configures pins, starts timer)
     tim1_pwm_init();
+#if HAS_INDICATOR
+    // Restore the indicator pin from solid-GPIO back to TIM1 PWM and restart
+    // its breathing animation from the top.
+    indicator_init();
+    indicator_lut_index = 0;
+    indicator_lut_prescale = INDICATOR_PRESCALE;
+    indicator_lut_counter = 0;
+#endif
 #endif
 
     // Restart ADC conversions
@@ -676,6 +811,11 @@ __attribute__((noreturn)) void shellcode_main(void) {
 #if DEEP_SLEEP_BATTERY_MV > 0
     vrefint_low_count = 0;
 #endif
+#if HAS_INDICATOR
+    indicator_lut_index = 0;
+    indicator_lut_prescale = INDICATOR_PRESCALE;
+    indicator_lut_counter = 0;
+#endif
     for (int i = 0; i < ADC_BUFFER_SIZE; i++)
         adc_buffer[i] = 0;
 
@@ -702,6 +842,10 @@ __attribute__((noreturn)) void shellcode_main(void) {
 #if PWM_MODE
     // Initialize TIM1 PWM on PB3 (CH2) and PA11 (CH4)
     tim1_pwm_init();
+#if HAS_INDICATOR
+    // Set up the breathing indicator on the unused TIM1 channel (PA11/CH4)
+    indicator_init();
+#endif
 #else
     // Configure HIGH_RANGE output pin (MODER = 01 for output)
     GPIO_TypeDef *gpio;

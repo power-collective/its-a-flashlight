@@ -23,6 +23,14 @@ The generator (`adc_monitor_generator.py`) emits a small self-contained image:
 4. The CPU sleeps with `WFI` between interrupts. An optional **deep-sleep**
    timer can drop the part into stop mode after an idle timeout, with an
    optional battery-voltage cutoff.
+5. An optional **indicator LED** (`--indicator-pin`, PWM mode only) breathes a
+   gamma-corrected heartbeat on the unused TIM1 channel — PA11/CH4, since the
+   range output owns PB3/CH2. It serves as a "firmware alive" / finder light,
+   and breathes faster as VCC drops past the warning/low thresholds (1S LiPo
+   defaults: 2× at 3.5 V, 4× at 3.3 V; needs VREFINT/CH12 in the scan group).
+   Before deep sleep — where TIM1 can't run — the pin is switched to a plain
+   GPIO output held solid-on (~1 mA) so it stays usable as a finder while
+   asleep, and is restored to PWM breathing on wake.
 
 The boot image is a vector table + clock-init preamble + a copy stub that
 relocates `.text` into SRAM and branches to it. See [`NB.md`](NB.md) for the

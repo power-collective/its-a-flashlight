@@ -59,12 +59,38 @@
 //   Scale CCR values proportionally when changing ARR.
 
 // Deep sleep configuration
-#define DEEP_SLEEP_TIMEOUT_TICKS  288000U  // 8.0h at 10Hz
+#define DEEP_SLEEP_TIMEOUT_TICKS  36000U  // 1.0h at 10Hz
 #define DEEP_SLEEP_BATTERY_MV     0  // disabled
 #define DEEP_SLEEP_VREFINT_THRESHOLD 0
 #define WAKE_PIN_NUM        2  // PA2
 #define WAKE_PIN_GPIO_BASE  GPIOA_BASE  // Port A
 #define WAKE_PIN_PORT_NUM   0  // 0=A, 1=B, 5=F
+
+// Indicator LED configuration
+#define HAS_INDICATOR       1
+#define INDICATOR_PIN_NUM       11  // PA11
+#define INDICATOR_GPIO_BASE     GPIOA_BASE
+#define INDICATOR_PIN_CLOCK_BIT 0
+#define INDICATOR_ACTIVE_LOW    1
+#define INDICATOR_TIM1_CHANNEL  4
+#define INDICATOR_AF_NUM        2
+#define INDICATOR_PWM_PSC       23U    // 24MHz / 24 = 1MHz tick
+#define INDICATOR_PWM_ARR       999U    // 1MHz / 1000 = 1kHz PWM
+#define INDICATOR_MAX_DUTY      99U    // peak brightness (ARR/10)
+#define INDICATOR_LUT_SIZE      60
+#define INDICATOR_PRESCALE      1U    // LUT advance every 1 ticks (6.0s cycle)
+#define INDICATOR_WARNING_VREFINT_THRESHOLD 1404  // VREFINT > 1404 means VCC < 3500mV -> 2x breath
+#define INDICATOR_LOW_VREFINT_THRESHOLD     1489  // VREFINT > 1489 means VCC < 3300mV -> 4x breath
+
+// Gamma-corrected triangle wave LUT (0.5Hz, 6.0s period, prescale=1)
+static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {
+       0,    0,    0,    1,    1,    2,    3,    4,    6,    8,
+      10,   12,   14,   17,   20,   23,   27,   31,   35,   39,
+      44,   49,   54,   59,   65,   71,   78,   85,   92,   99,
+      99,   92,   85,   78,   71,   65,   59,   54,   49,   44,
+      39,   35,   31,   27,   23,   20,   17,   14,   12,   10,
+       8,    6,    4,    3,    2,    1,    1,    0,    0,    0,
+};
 
 // ADC pin configuration (generated)
 static inline void adc_configure_pins(void) {
