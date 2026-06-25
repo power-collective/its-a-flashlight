@@ -810,68 +810,38 @@ class PY32F003:
     # Memory Access
     # ========================================================================
 
-    def read_u32(self, address):
-        """Read 32-bit value from memory
-
-        Args:
-            address: Memory address to read
-
-        Returns:
-            int: 32-bit value
-        """
-        data = self.rsp.dump(4, address)
+    def _read(self, width, address):
+        """Read a little-endian unsigned integer of `width` bytes from memory."""
+        data = self.rsp.dump(width, address)
         return int.from_bytes(data, byteorder="little")
+
+    def _write(self, width, address, value):
+        """Write `value` as a little-endian unsigned integer of `width` bytes."""
+        self.rsp.store(value.to_bytes(width, byteorder="little"), address)
+
+    def read_u32(self, address):
+        """Read 32-bit value from memory."""
+        return self._read(4, address)
 
     def read_u16(self, address):
-        """Read 16-bit value from memory
-
-        Args:
-            address: Memory address to read
-
-        Returns:
-            int: 16-bit value
-        """
-        data = self.rsp.dump(2, address)
-        return int.from_bytes(data, byteorder="little")
+        """Read 16-bit value from memory."""
+        return self._read(2, address)
 
     def read_u8(self, address):
-        """Read 8-bit value from memory
-
-        Args:
-            address: Memory address to read
-
-        Returns:
-            int: 8-bit value
-        """
-        data = self.rsp.dump(1, address)
-        return int.from_bytes(data, byteorder="little")
+        """Read 8-bit value from memory."""
+        return self._read(1, address)
 
     def write_u32(self, address, value):
-        """Write 32-bit value to memory
-
-        Args:
-            address: Memory address to write
-            value: 32-bit value to write
-        """
-        self.rsp.store(value.to_bytes(4, byteorder="little"), address)
+        """Write 32-bit value to memory."""
+        self._write(4, address, value)
 
     def write_u16(self, address, value):
-        """Write 16-bit value to memory
-
-        Args:
-            address: Memory address to write
-            value: 16-bit value to write
-        """
-        self.rsp.store(value.to_bytes(2, byteorder="little"), address)
+        """Write 16-bit value to memory."""
+        self._write(2, address, value)
 
     def write_u8(self, address, value):
-        """Write 8-bit value to memory
-
-        Args:
-            address: Memory address to write
-            value: 8-bit value to write
-        """
-        self.rsp.store(value.to_bytes(1, byteorder="little"), address)
+        """Write 8-bit value to memory."""
+        self._write(1, address, value)
 
     def dump_memory(self, address, size):
         """Read block of memory
