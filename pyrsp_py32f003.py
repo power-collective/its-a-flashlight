@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""
-pyrsp_py32f003 - Interactive debugger class for PY32F003/F030 MCUs
+"""pyrsp_py32f003 - Interactive debugger class for PY32F003/F030 MCUs
 Consolidates common operations for GPIO, Flash, and debugging via Black Magic Probe
 
 This class eliminates ~800+ lines of redundant code across multiple scripts.
@@ -23,8 +22,7 @@ _active_connections = weakref.WeakSet()
 # =============================================================================
 
 def gdb_rle_decode(encoded):
-    """
-    Decode GDB Remote Serial Protocol RLE-encoded string.
+    """Decode GDB Remote Serial Protocol RLE-encoded string.
 
     In GDB RSP:
     - '*' followed by a character indicates repetition
@@ -47,7 +45,7 @@ def gdb_rle_decode(encoded):
     i = 0
 
     while i < len(encoded):
-        if i + 1 < len(encoded) and encoded[i + 1] == '*':
+        if i + 1 < len(encoded) and encoded[i + 1] == "*":
             # We have a repeat sequence
             if i + 2 < len(encoded):
                 # Get the character to repeat (before the *)
@@ -68,12 +66,11 @@ def gdb_rle_decode(encoded):
             decoded.append(encoded[i])
             i += 1
 
-    return ''.join(decoded)
+    return "".join(decoded)
 
 
 def clean_and_decode_gdb_response(raw_input):
-    """
-    Clean up GDB response and decode RLE if needed.
+    """Clean up GDB response and decode RLE if needed.
 
     Handles packet markers like $ and # if present.
     Only performs RLE decoding if special characters are detected.
@@ -93,15 +90,14 @@ def clean_and_decode_gdb_response(raw_input):
     cleaned = raw_input.strip()
 
     # If it starts with $, remove it
-    if cleaned.startswith('$'):
-        cleaned = cleaned[1:]
+    cleaned = cleaned.removeprefix("$")
 
     # If there's a #checksum at the end, remove it
-    if '#' in cleaned:
-        cleaned = cleaned.split('#')[0]
+    if "#" in cleaned:
+        cleaned = cleaned.split("#")[0]
 
     # Only decode RLE if '*' marker is present
-    if '*' in cleaned:
+    if "*" in cleaned:
         cleaned = gdb_rle_decode(cleaned)
 
     # Convert to uppercase to match expected output
@@ -109,8 +105,7 @@ def clean_and_decode_gdb_response(raw_input):
 
 
 class Pin:
-    """
-    Represents a single GPIO pin with convenient methods
+    """Represents a single GPIO pin with convenient methods
 
     This provides an elegant API for GPIO control:
         mcu.PA0.high()      # Set PA0 high
@@ -137,8 +132,7 @@ class Pin:
     """
 
     def __init__(self, mcu, port, pin):
-        """
-        Initialize Pin object
+        """Initialize Pin object
 
         Args:
             mcu: PY32F003 instance
@@ -161,8 +155,7 @@ class Pin:
         return self
 
     def toggle(self):
-        """
-        Toggle pin state
+        """Toggle pin state
 
         Returns:
             int: New pin state (0 or 1)
@@ -170,8 +163,7 @@ class Pin:
         return self.mcu.gpio_toggle(self.port, self.pin)
 
     def read(self):
-        """
-        Read pin state from IDR (Input Data Register)
+        """Read pin state from IDR (Input Data Register)
 
         This reads the actual physical pin state, which works for both
         input and output pins. For input pins, it reads the external signal.
@@ -183,8 +175,7 @@ class Pin:
         return self.mcu.gpio_read_input(self.port, self.pin)
 
     def read_input(self):
-        """
-        Read pin input state (from IDR)
+        """Read pin input state (from IDR)
 
         Alias for read() - provided for API clarity.
 
@@ -194,8 +185,7 @@ class Pin:
         return self.mcu.gpio_read_input(self.port, self.pin)
 
     def read_output(self):
-        """
-        Read pin output state (from ODR)
+        """Read pin output state (from ODR)
 
         This reads what was written to the output register, not necessarily
         the actual pin state. Use read() or read_input() to read the physical
@@ -239,8 +229,7 @@ class Pin:
 
 
 class PY32F003:
-    """
-    Interactive debugger for PY32F003/F030 MCUs via Black Magic Probe or TCP GDB
+    """Interactive debugger for PY32F003/F030 MCUs via Black Magic Probe or TCP GDB
 
     Features:
     - Auto-detect device via glob pattern or connect via TCP
@@ -471,8 +460,7 @@ class PY32F003:
     # ========================================================================
 
     def __init__(self, device=None, verbose=False):
-        """
-        Initialize connection to PY32F003/F030 MCU via Black Magic Probe or TCP GDB
+        """Initialize connection to PY32F003/F030 MCU via Black Magic Probe or TCP GDB
 
         Args:
             device: Device path, glob pattern, TCP address, or None for auto-detect
@@ -495,8 +483,7 @@ class PY32F003:
         _active_connections.add(self)
 
     def _is_tcp_address(self, device):
-        """
-        Check if device string is a TCP address (hostname:port or ip:port)
+        """Check if device string is a TCP address (hostname:port or ip:port)
 
         Args:
             device: Device string to check
@@ -504,11 +491,11 @@ class PY32F003:
         Returns:
             bool: True if device is a TCP address format
         """
-        if ':' not in device:
+        if ":" not in device:
             return False
 
         # Split on last colon to handle IPv6 addresses
-        parts = device.rsplit(':', 1)
+        parts = device.rsplit(":", 1)
         if len(parts) != 2:
             return False
 
@@ -520,8 +507,7 @@ class PY32F003:
             return False
 
     def _verify_gdb_device(self, device_path):
-        """
-        Verify that a device responds to GDB remote serial protocol
+        """Verify that a device responds to GDB remote serial protocol
 
         Args:
             device_path: Path to device to test
@@ -539,7 +525,7 @@ class PY32F003:
 
             # Try simplest GDB command: '?' (query halt reason)
             # Checksum calculation: sum('?') & 0xFF = 0x3F
-            ser.write(b'$?#3f')
+            ser.write(b"$?#3f")
             ser.flush()
             time.sleep(0.1)
 
@@ -551,8 +537,8 @@ class PY32F003:
 
             # Check for valid GDB response patterns
             # BMP typically responds with: +$T05...#XX or similar
-            if len(response) > 2 and (b'$T' in response or b'$S' in response or
-                                       b'+$' in response or response.startswith(b'$')):
+            if len(response) > 2 and (b"$T" in response or b"$S" in response or
+                                       b"+$" in response or response.startswith(b"$")):
                 return True
 
         except Exception as e:
@@ -578,8 +564,7 @@ class PY32F003:
             return False
 
     def _detect_device(self, device):
-        """
-        Auto-detect Black Magic Probe device or validate TCP address
+        """Auto-detect Black Magic Probe device or validate TCP address
 
         Args:
             device: Device path, glob pattern, TCP address, or None
@@ -597,9 +582,9 @@ class PY32F003:
         if device is None:
             # Auto-detect using common patterns
             patterns = [
-                '/dev/cu.usbmodem*',     # macOS
-                '/dev/ttyACM*',          # Linux
-                '/dev/ttyBmpGdb',        # Linux with udev rule
+                "/dev/cu.usbmodem*",     # macOS
+                "/dev/ttyACM*",          # Linux
+                "/dev/ttyBmpGdb",        # Linux with udev rule
             ]
             for pattern in patterns:
                 devices = sorted(_glob.glob(pattern))
@@ -619,7 +604,7 @@ class PY32F003:
             if self.verbose:
                 print("No serial Black Magic Probe found, defaulting to localhost:1337")
             return "localhost:1337"
-        elif '*' in device or '?' in device:
+        elif "*" in device or "?" in device:
             # User provided glob pattern - verify each match
             devices = sorted(_glob.glob(device))
             if not devices:
@@ -651,8 +636,7 @@ class PY32F003:
         return device
 
     def _quick_connect(self):
-        """
-        Connect to device with RSP monkeypatches
+        """Connect to device with RSP monkeypatches
 
         This applies two monkeypatches:
         1. fetchOK - allows halt responses (T packets) to be accepted
@@ -668,16 +652,15 @@ class PY32F003:
         # Capture original methods in closure for patched functions
         original_readpkt = self._original_readpkt
 
-        def patched_fetchOK(self, data, ok=b'OK'):
+        def patched_fetchOK(self, data, ok=b"OK"):
             res = self.fetch(data)
-            if ok.startswith(b'T') and res.startswith(ok):
+            if ok.startswith(b"T") and res.startswith(ok):
                 return
             if res != ok:
                 raise ValueError(res)
 
         def patched_readpkt(self, timeout=0):
-            """
-            Read packet and automatically decode GDB RLE if present
+            """Read packet and automatically decode GDB RLE if present
 
             GDB uses RLE encoding where '*' followed by a character indicates
             repetition. This must be decoded before unhex() is called.
@@ -690,12 +673,12 @@ class PY32F003:
                 return res
 
             # Check if RLE encoding is present (contains '*')
-            if b'*' in res:
+            if b"*" in res:
                 # Decode from bytes to string for RLE processing
                 try:
-                    res_str = res.decode('ascii')
+                    res_str = res.decode("ascii")
                     decoded_str = gdb_rle_decode(res_str)
-                    res = decoded_str.encode('ascii')
+                    res = decoded_str.encode("ascii")
                 except Exception:
                     # If decoding fails, return original (safer than crashing)
                     pass
@@ -727,8 +710,7 @@ class PY32F003:
         return False
 
     def close(self):
-        """
-        Close connection to device
+        """Close connection to device
 
         IMPORTANT: This method attempts to resume the CPU and clear debug halt
         state before disconnecting. This prevents the device from being left in
@@ -755,7 +737,8 @@ class PY32F003:
         def _run_bounded(label, fn):
             """Run fn() in a daemon thread; if it overruns PER_OP_TIMEOUT,
             force-close the serial port to unblock any stuck read() and give up
-            on this op. Returns True if fn completed within the budget."""
+            on this op. Returns True if fn completed within the budget.
+            """
             done = threading.Event()
             err = {}
 
@@ -763,7 +746,7 @@ class PY32F003:
                 try:
                     fn()
                 except Exception as e:  # noqa: BLE001 - best-effort cleanup
-                    err['e'] = e
+                    err["e"] = e
                 finally:
                     done.set()
 
@@ -780,7 +763,7 @@ class PY32F003:
                 except Exception:
                     pass
                 return False
-            if 'e' in err:
+            if "e" in err:
                 if self.verbose:
                     print(f"Warning: {label}: {err['e']}")
                 return False
@@ -829,8 +812,7 @@ class PY32F003:
     # ========================================================================
 
     def read_u32(self, address):
-        """
-        Read 32-bit value from memory
+        """Read 32-bit value from memory
 
         Args:
             address: Memory address to read
@@ -839,11 +821,10 @@ class PY32F003:
             int: 32-bit value
         """
         data = self.rsp.dump(4, address)
-        return int.from_bytes(data, byteorder='little')
+        return int.from_bytes(data, byteorder="little")
 
     def read_u16(self, address):
-        """
-        Read 16-bit value from memory
+        """Read 16-bit value from memory
 
         Args:
             address: Memory address to read
@@ -852,11 +833,10 @@ class PY32F003:
             int: 16-bit value
         """
         data = self.rsp.dump(2, address)
-        return int.from_bytes(data, byteorder='little')
+        return int.from_bytes(data, byteorder="little")
 
     def read_u8(self, address):
-        """
-        Read 8-bit value from memory
+        """Read 8-bit value from memory
 
         Args:
             address: Memory address to read
@@ -865,41 +845,37 @@ class PY32F003:
             int: 8-bit value
         """
         data = self.rsp.dump(1, address)
-        return int.from_bytes(data, byteorder='little')
+        return int.from_bytes(data, byteorder="little")
 
     def write_u32(self, address, value):
-        """
-        Write 32-bit value to memory
+        """Write 32-bit value to memory
 
         Args:
             address: Memory address to write
             value: 32-bit value to write
         """
-        self.rsp.store(value.to_bytes(4, byteorder='little'), address)
+        self.rsp.store(value.to_bytes(4, byteorder="little"), address)
 
     def write_u16(self, address, value):
-        """
-        Write 16-bit value to memory
+        """Write 16-bit value to memory
 
         Args:
             address: Memory address to write
             value: 16-bit value to write
         """
-        self.rsp.store(value.to_bytes(2, byteorder='little'), address)
+        self.rsp.store(value.to_bytes(2, byteorder="little"), address)
 
     def write_u8(self, address, value):
-        """
-        Write 8-bit value to memory
+        """Write 8-bit value to memory
 
         Args:
             address: Memory address to write
             value: 8-bit value to write
         """
-        self.rsp.store(value.to_bytes(1, byteorder='little'), address)
+        self.rsp.store(value.to_bytes(1, byteorder="little"), address)
 
     def dump_memory(self, address, size):
-        """
-        Read block of memory
+        """Read block of memory
 
         Args:
             address: Starting memory address
@@ -915,10 +891,9 @@ class PY32F003:
     # ========================================================================
 
     def halt(self):
+        """Halt CPU execution
         """
-        Halt CPU execution
-        """
-        self.rsp.port.write(b'\x03')  # Send Ctrl+C
+        self.rsp.port.write(b"\x03")  # Send Ctrl+C
         time.sleep(0.05)
         try:
             self.rsp.readpkt(timeout=0.5)
@@ -926,24 +901,21 @@ class PY32F003:
             pass
 
     def resume(self):
+        """Resume CPU execution
         """
-        Resume CPU execution
-        """
-        self.rsp.send(b'c')
+        self.rsp.send(b"c")
 
     def read_pc(self):
-        """
-        Read current Program Counter (PC) value
+        """Read current Program Counter (PC) value
 
         Returns:
             int: Current PC address
         """
         self.rsp.refresh_regs()
-        return int(self.rsp.regs['pc'], 16)
+        return int(self.rsp.regs["pc"], 16)
 
     def read_register(self, reg_name):
-        """
-        Read any CPU register value
+        """Read any CPU register value
 
         Args:
             reg_name: Register name (e.g., 'r0', 'r1', 'sp', 'lr', 'pc')
@@ -955,8 +927,7 @@ class PY32F003:
         return int(self.rsp.regs[reg_name], 16)
 
     def write_register(self, reg_name, value):
-        """
-        Write value to CPU register
+        """Write value to CPU register
 
         Args:
             reg_name: Register name (e.g., 'r0', 'r1', 'sp', 'lr', 'pc')
@@ -965,14 +936,12 @@ class PY32F003:
         self.rsp.set_reg(reg_name, value)
 
     def dump_registers(self):
-        """
-        Print all CPU registers
+        """Print all CPU registers
         """
         self.rsp.dump_regs()
 
     def read_current_instruction(self, disassemble=True):
-        """
-        Read instruction at current PC and optionally disassemble
+        """Read instruction at current PC and optionally disassemble
 
         Args:
             disassemble: If True, attempt to disassemble instruction
@@ -984,7 +953,7 @@ class PY32F003:
 
         # Read first 2 bytes (minimum instruction size in Thumb)
         instr_bytes = self.dump_memory(pc, 2)
-        first_half = int.from_bytes(instr_bytes, 'little')
+        first_half = int.from_bytes(instr_bytes, "little")
 
         # Check if it's a 32-bit Thumb instruction
         # 32-bit instructions have first halfword with bits [15:11] = 0b11101, 0b11110, or 0b11111
@@ -995,9 +964,9 @@ class PY32F003:
             instr_bytes = self.dump_memory(pc, 4)
 
         result = {
-            'pc': pc,
-            'bytes': instr_bytes,
-            'size': len(instr_bytes),
+            "pc": pc,
+            "bytes": instr_bytes,
+            "size": len(instr_bytes),
         }
 
         if disassemble:
@@ -1008,65 +977,63 @@ class PY32F003:
                 md.detail = True
 
                 for insn in md.disasm(instr_bytes, pc):
-                    result['disasm'] = f"{insn.mnemonic} {insn.op_str}"
-                    result['mnemonic'] = insn.mnemonic
-                    result['operands'] = insn.op_str
+                    result["disasm"] = f"{insn.mnemonic} {insn.op_str}"
+                    result["mnemonic"] = insn.mnemonic
+                    result["operands"] = insn.op_str
                     break
             except ImportError:
                 # Capstone not available - decode common instructions manually
                 if len(instr_bytes) == 2:
-                    instr = int.from_bytes(instr_bytes, 'little')
+                    instr = int.from_bytes(instr_bytes, "little")
 
                     # Common 16-bit Thumb instructions
                     if instr == 0xBF30:
-                        result['disasm'] = 'wfi  (wait for interrupt)'
+                        result["disasm"] = "wfi  (wait for interrupt)"
                     elif instr == 0xBF20:
-                        result['disasm'] = 'wfe  (wait for event)'
+                        result["disasm"] = "wfe  (wait for event)"
                     elif instr == 0xBF40:
-                        result['disasm'] = 'sev  (set event)'
+                        result["disasm"] = "sev  (set event)"
                     elif instr == 0xBF00:
-                        result['disasm'] = 'nop'
+                        result["disasm"] = "nop"
                     elif (instr & 0xFE00) == 0xE000:
                         # Unconditional branch
                         offset = (instr & 0x7FF) << 1
                         if offset & 0x800:
                             offset |= 0xFFFFF000  # Sign extend
                         target = (pc + 4 + offset) & 0xFFFFFFFF
-                        result['disasm'] = f'b    0x{target:08x}'
+                        result["disasm"] = f"b    0x{target:08x}"
                     elif (instr & 0xFF00) == 0xBD00:
                         # Pop with PC
-                        result['disasm'] = f'pop  {{...}} (return)'
+                        result["disasm"] = f"pop  {{...}} (return)"
                     else:
-                        result['disasm'] = f'<0x{instr:04x}> (install capstone for full disassembly)'
+                        result["disasm"] = f"<0x{instr:04x}> (install capstone for full disassembly)"
                 else:
-                    instr = int.from_bytes(instr_bytes, 'little')
-                    result['disasm'] = f'<0x{instr:08x}> (install capstone for full disassembly)'
+                    instr = int.from_bytes(instr_bytes, "little")
+                    result["disasm"] = f"<0x{instr:08x}> (install capstone for full disassembly)"
 
         return result
 
     def show_current_instruction(self):
-        """
-        Print current instruction at PC with disassembly
+        """Print current instruction at PC with disassembly
         """
         info = self.read_current_instruction(disassemble=True)
 
-        hex_bytes = ' '.join(f'{b:02x}' for b in info['bytes'])
+        hex_bytes = " ".join(f"{b:02x}" for b in info["bytes"])
         print(f"PC: 0x{info['pc']:08X}")
         print(f"Bytes: {hex_bytes}")
 
-        if 'disasm' in info:
+        if "disasm" in info:
             print(f"Instruction: {info['disasm']}")
 
         return info
 
     def reset(self, halt_immediately=False):
-        """
-        Reset MCU via GDB remote protocol
+        """Reset MCU via GDB remote protocol
 
         Args:
             halt_immediately: If True, halt CPU immediately after reset
         """
-        self.rsp.port.write(b'$R#52')
+        self.rsp.port.write(b"$R#52")
         time.sleep(0.05)
         try:
             self.rsp.readpkt(timeout=0.3)
@@ -1078,14 +1045,12 @@ class PY32F003:
             self.halt()
 
     def reset_via_aircr(self):
-        """
-        Reset MCU via ARM AIRCR register (system reset)
+        """Reset MCU via ARM AIRCR register (system reset)
         """
         self.write_u32(self.AIRCR, self.AIRCR_VECTKEY | self.AIRCR_SYSRESETREQ)
 
     def inject_and_run_shellcode(self, shellcode, ram_address=0x20000A00):
-        """
-        Inject shellcode into RAM and execute by setting PC
+        """Inject shellcode into RAM and execute by setting PC
 
         This method:
         1. Resets the MCU to a known state
@@ -1144,22 +1109,22 @@ class PY32F003:
         pc_thumb = ram_address | 0x01
 
         # Read all registers (RLE will be auto-decoded if present)
-        all_regs = self.rsp.fetch(b'g')
-        decoded_hex = all_regs.decode('ascii')
+        all_regs = self.rsp.fetch(b"g")
+        decoded_hex = all_regs.decode("ascii")
 
         # Decode if RLE is present (fallback in case it wasn't auto-decoded)
-        if '*' in decoded_hex:
+        if "*" in decoded_hex:
             decoded_hex = clean_and_decode_gdb_response(decoded_hex)
 
         reg_bytes = bytearray(bytes.fromhex(decoded_hex))
 
         # Modify PC (register 15, offset 60)
-        pc_bytes = pc_thumb.to_bytes(4, byteorder='little')
+        pc_bytes = pc_thumb.to_bytes(4, byteorder="little")
         reg_bytes[60:64] = pc_bytes
 
         # Write back
-        reg_hex = reg_bytes.hex().encode('ascii')
-        self.rsp.fetchOK(b'G' + reg_hex)
+        reg_hex = reg_bytes.hex().encode("ascii")
+        self.rsp.fetchOK(b"G" + reg_hex)
         print(f"    ✓ PC set to 0x{pc_thumb:08X}")
         print()
 
@@ -1180,8 +1145,7 @@ class PY32F003:
 
     @staticmethod
     def parse_gpio_pin(pin_spec):
-        """
-        Parse GPIO pin specification like "PA5" or "PB12"
+        """Parse GPIO pin specification like "PA5" or "PB12"
 
         Args:
             pin_spec: Pin name (e.g., "PA5", "PB1")
@@ -1193,14 +1157,14 @@ class PY32F003:
             >>> PY32F003.parse_gpio_pin("PA5")
             ('A', 5)
         """
-        match = re.match(r'P([A-F])(\d+)', pin_spec.upper())
+        match = re.match(r"P([A-F])(\d+)", pin_spec.upper())
         if not match:
             raise ValueError(f"Invalid GPIO pin: {pin_spec}. Expected format: PA5, PB12, etc.")
 
         port = match.group(1)
         pin = int(match.group(2))
 
-        valid_ports = ['A', 'B', 'C', 'D', 'F']
+        valid_ports = ["A", "B", "C", "D", "F"]
         if port not in valid_ports:
             raise ValueError(f"Invalid GPIO port: {port}. Valid ports: {valid_ports}")
 
@@ -1210,8 +1174,7 @@ class PY32F003:
         return (port, pin)
 
     def _get_gpio_base(self, port):
-        """
-        Get GPIO base address from port letter
+        """Get GPIO base address from port letter
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1221,17 +1184,16 @@ class PY32F003:
         """
         port = port.upper()
         bases = {
-            'A': self.GPIOA_BASE,
-            'B': self.GPIOB_BASE,
-            'F': self.GPIOF_BASE,
+            "A": self.GPIOA_BASE,
+            "B": self.GPIOB_BASE,
+            "F": self.GPIOF_BASE,
         }
         if port not in bases:
             raise ValueError(f"Invalid port '{port}'. Must be A, B, or F")
         return bases[port]
 
     def gpio_set_mode(self, port, pin, mode):
-        """
-        Set GPIO pin mode
+        """Set GPIO pin mode
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1247,8 +1209,7 @@ class PY32F003:
         self.write_u32(moder_addr, moder)
 
     def gpio_set_output(self, port, pin):
-        """
-        Configure GPIO pin as output
+        """Configure GPIO pin as output
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1257,8 +1218,7 @@ class PY32F003:
         self.gpio_set_mode(port, pin, 1)
 
     def gpio_set_input(self, port, pin):
-        """
-        Configure GPIO pin as input
+        """Configure GPIO pin as input
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1267,8 +1227,7 @@ class PY32F003:
         self.gpio_set_mode(port, pin, 0)
 
     def gpio_set_pull(self, port, pin, pull_mode):
-        """
-        Configure GPIO pin pull-up/pull-down resistor
+        """Configure GPIO pin pull-up/pull-down resistor
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1291,8 +1250,7 @@ class PY32F003:
         self.write_u32(pupdr_addr, pupdr)
 
     def gpio_set_pull_up(self, port, pin):
-        """
-        Enable pull-up resistor on GPIO pin
+        """Enable pull-up resistor on GPIO pin
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1301,8 +1259,7 @@ class PY32F003:
         self.gpio_set_pull(port, pin, 1)
 
     def gpio_set_pull_down(self, port, pin):
-        """
-        Enable pull-down resistor on GPIO pin
+        """Enable pull-down resistor on GPIO pin
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1311,8 +1268,7 @@ class PY32F003:
         self.gpio_set_pull(port, pin, 2)
 
     def gpio_set_pull_none(self, port, pin):
-        """
-        Disable pull-up/pull-down resistors on GPIO pin (floating)
+        """Disable pull-up/pull-down resistors on GPIO pin (floating)
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1321,8 +1277,7 @@ class PY32F003:
         self.gpio_set_pull(port, pin, 0)
 
     def gpio_set_high(self, port, pin):
-        """
-        Set GPIO pin output HIGH
+        """Set GPIO pin output HIGH
 
         Uses BSRR register for atomic bit-set operation (more efficient and safer
         than read-modify-write on ODR).
@@ -1338,8 +1293,7 @@ class PY32F003:
         self.write_u32(bsrr_addr, 1 << pin)
 
     def gpio_set_low(self, port, pin):
-        """
-        Set GPIO pin output LOW
+        """Set GPIO pin output LOW
 
         Uses BRR (Bit Reset Register) at offset 0x28.
         Writing 1 to bit (pin) clears the corresponding ODR bit.
@@ -1351,8 +1305,7 @@ class PY32F003:
         self.write_u32(brr_addr, 1 << pin)
 
     def gpio_toggle(self, port, pin):
-        """
-        Toggle GPIO pin output state
+        """Toggle GPIO pin output state
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1370,8 +1323,7 @@ class PY32F003:
             return 1
 
     def gpio_read_input(self, port, pin):
-        """
-        Read GPIO pin input state
+        """Read GPIO pin input state
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1387,8 +1339,7 @@ class PY32F003:
         return (idr >> pin) & 1
 
     def gpio_read_output(self, port, pin):
-        """
-        Read GPIO pin output state
+        """Read GPIO pin output state
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1404,8 +1355,7 @@ class PY32F003:
         return (odr >> pin) & 1
 
     def gpio_write_port(self, port, value):
-        """
-        Write entire GPIO port ODR register
+        """Write entire GPIO port ODR register
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1416,8 +1366,7 @@ class PY32F003:
         self.write_u32(odr_addr, value & 0xFFFF)
 
     def gpio_read_port(self, port, use_odr=False):
-        """
-        Read entire GPIO port register
+        """Read entire GPIO port register
 
         Args:
             port: Port letter ('A', 'B', or 'F')
@@ -1435,8 +1384,7 @@ class PY32F003:
     # ========================================================================
 
     def pet_watchdog(self):
-        """
-        Pet the independent watchdog (IWDG) to prevent reset
+        """Pet the independent watchdog (IWDG) to prevent reset
         Silently ignores errors if watchdog is not enabled
         """
         try:
@@ -1445,8 +1393,7 @@ class PY32F003:
             pass
 
     def extend_watchdog(self):
-        """
-        Configure watchdog for maximum timeout (~26 seconds)
+        """Configure watchdog for maximum timeout (~26 seconds)
         """
         try:
             self.write_u32(self.IWDG_KR, 0x5555)  # Unlock
@@ -1467,8 +1414,7 @@ class PY32F003:
     # ========================================================================
 
     def enable_debug_clock(self):
-        """
-        Enable DBGMCU peripheral clock (Required to write DBG registers)
+        """Enable DBGMCU peripheral clock (Required to write DBG registers)
         """
         # Read RCC_APBENR1 (APB Peripheral Clock Enable Register 1)
         apbenr1 = self.read_u32(self.RCC_APBENR1)
@@ -1484,16 +1430,14 @@ class PY32F003:
             time.sleep(0.01)
 
     def enable_gpio_clocks(self):
-        """
-        Enable all GPIO peripheral clocks (GPIOA, GPIOB, GPIOF)
+        """Enable all GPIO peripheral clocks (GPIOA, GPIOB, GPIOF)
         """
         iopenr = self.read_u32(self.RCC_IOPENR)
         iopenr |= (1 << 0) | (1 << 1) | (1 << 5)  # GPIOA, GPIOB, GPIOF
         self.write_u32(self.RCC_IOPENR, iopenr)
 
     def disable_chargers_bd0053(self):
-        """
-        Disable the two LiPo chargers on a BD0053_v05 board.
+        """Disable the two LiPo chargers on a BD0053_v05 board.
 
         BD0053 runs the MCU straight off the LiPo (no regulator), so charger
         inrush can brown out VDD mid-flash -- showing up as "SWD access
@@ -1531,8 +1475,7 @@ class PY32F003:
             print("Disabled BD0053 chargers (PB4=1 [U1], PF1=1 [U4])")
 
     def enable_adc_clock(self):
-        """
-        Enable ADC peripheral clock
+        """Enable ADC peripheral clock
         Required for ADC access during debug halt
         """
         apbenr2 = self.read_u32(self.RCC_APBENR2)
@@ -1542,8 +1485,7 @@ class PY32F003:
             print("ADC peripheral clock enabled")
 
     def configure_hsi_24mhz(self):
-        """
-        Configure HSI clock to 24MHz using factory calibration
+        """Configure HSI clock to 24MHz using factory calibration
         Required for proper flash programming timing
         """
         if self.verbose:
@@ -1581,8 +1523,7 @@ class PY32F003:
     # ========================================================================
 
     def configure_debug_freeze(self):
-        """
-        Configure DBGMCU to freeze watchdog and timers during debug halt
+        """Configure DBGMCU to freeze watchdog and timers during debug halt
 
         This requires:
         1. Enabling DBG_STOP in DBGMCU_CR (enables debug during STOP mode)
@@ -1616,7 +1557,7 @@ class PY32F003:
             # Bit 11: DBG_WWDG_STOP - Freeze WWDG during halt
             # Bit 10: DBG_RTC_STOP - Freeze RTC during halt
             # Bit 1: DBG_TIM3_STOP - Freeze TIM3 during halt
-            apbfz1_new = 1<<12#apbfz1 | (1 << 12) | (1 << 11) | (1 << 10) | (1 << 1)
+            apbfz1_new = 1<<12# apbfz1 | (1 << 12) | (1 << 11) | (1 << 10) | (1 << 1)
             self.write_u32(self.DBGMCU_APBFZ1, apbfz1_new)
 
             # Step 4: Configure APBFZ2 (APB2 peripherals)
@@ -1624,7 +1565,7 @@ class PY32F003:
             # Bit 17: DBG_TIM16_STOP - Freeze TIM16 during halt
             # Bit 15: DBG_TIM14_STOP - Freeze TIM14 during halt
             # Bit 11: DBG_TIM1_STOP - Freeze TIM1 during halt
-            apbfz2_new = 1<<15|1<<11 #apbfz2 | (1 << 18) | (1 << 17) | (1 << 15) | (1 << 11)
+            apbfz2_new = 1<<15|1<<11 # apbfz2 | (1 << 18) | (1 << 17) | (1 << 15) | (1 << 11)
             self.write_u32(self.DBGMCU_APBFZ2, apbfz2_new)
 
             # Step 5: Verify
@@ -1651,8 +1592,7 @@ class PY32F003:
     # ========================================================================
 
     def flash_wait_not_busy(self, timeout=5.0):
-        """
-        Wait for flash operation to complete
+        """Wait for flash operation to complete
 
         Args:
             timeout: Maximum time to wait in seconds
@@ -1680,8 +1620,7 @@ class PY32F003:
             self.write_u32(self.FLASH_SR, sr)
 
     def flash_unlock(self):
-        """
-        Unlock flash for programming
+        """Unlock flash for programming
         """
         cr = self.read_u32(self.FLASH_CR)
         if cr & self.FLASH_CR_LOCK:
@@ -1700,8 +1639,7 @@ class PY32F003:
             print("Flash unlocked")
 
     def flash_unlock_option_bytes(self):
-        """
-        Unlock option bytes for modification
+        """Unlock option bytes for modification
         """
         if self.verbose:
             print("Unlocking Option Bytes...")
@@ -1717,8 +1655,7 @@ class PY32F003:
             print("Option Bytes unlocked")
 
     def flash_configure_timing_24mhz(self):
-        """
-        Configure flash timing registers from factory calibration for 24MHz
+        """Configure flash timing registers from factory calibration for 24MHz
         Must be called after configure_hsi_24mhz()
         """
         if self.verbose:
@@ -1749,8 +1686,7 @@ class PY32F003:
             print("Flash timing configured from factory calibration")
 
     def flash_erase_page(self, address):
-        """
-        Erase a flash sector (4KB on PY32F030)
+        """Erase a flash sector (4KB on PY32F030)
 
         Note: PY32F030 uses sector erase (SER), not page erase (PER).
         Each sector is 4KB (4 pages of 1KB each).
@@ -1782,8 +1718,7 @@ class PY32F003:
         self.write_u32(self.FLASH_CR, cr)
 
     def flash_program_page_128(self, address, data):
-        """
-        Program a 128-byte flash page using correct 32-word sequence
+        """Program a 128-byte flash page using correct 32-word sequence
         Matches ARM FlashPrg.c implementation exactly
 
         Args:
@@ -1806,7 +1741,7 @@ class PY32F003:
         # Write first 31 words (124 bytes)
         for i in range(31):
             offset = i * 4
-            word = int.from_bytes(data[offset:offset+4], byteorder='little')
+            word = int.from_bytes(data[offset:offset+4], byteorder="little")
             self.write_u32(address + offset, word)
 
             # After writing 31st word (i==30), set PGSTRT
@@ -1816,7 +1751,7 @@ class PY32F003:
                 self.write_u32(self.FLASH_CR, cr)
 
         # Write 32nd word (last 4 bytes) - triggers programming
-        word_32 = int.from_bytes(data[124:128], byteorder='little')
+        word_32 = int.from_bytes(data[124:128], byteorder="little")
         self.write_u32(address + 124, word_32)
 
         # Wait for BSY to clear
@@ -1832,8 +1767,7 @@ class PY32F003:
     # ========================================================================
 
     def read_option_bytes(self):
-        """
-        Read option bytes register
+        """Read option bytes register
 
         Returns:
             int: FLASH_OPTR value
@@ -1841,8 +1775,7 @@ class PY32F003:
         return self.read_u32(self.FLASH_OPTR)
 
     def write_option_bytes(self, value):
-        """
-        Write option bytes (simplified interface)
+        """Write option bytes (simplified interface)
 
         Args:
             value: New FLASH_OPTR value
@@ -1878,8 +1811,7 @@ class PY32F003:
     # ========================================================================
 
     def prepare_for_interactive_debug(self, reset_first=True):
-        """
-        Prepare MCU for interactive debugging with unlimited halt time
+        """Prepare MCU for interactive debugging with unlimited halt time
 
         This function:
         - (Optional) Resets the MCU to known state
@@ -1941,8 +1873,7 @@ class PY32F003:
             print("="*60)
 
     def prepare_for_flash_programming(self):
-        """
-        Prepare MCU for flash programming
+        """Prepare MCU for flash programming
 
         This function:
         - Halts CPU
@@ -1990,8 +1921,7 @@ class PY32F003:
     # ========================================================================
 
     def adc_enable(self):
-        """
-        Enable ADC peripheral
+        """Enable ADC peripheral
 
         Note: PY32F003 does not have an ADRDY flag - the ADC is ready to use
         after a brief stabilization delay following ADEN being set.
@@ -2025,8 +1955,7 @@ class PY32F003:
             raise RuntimeError("Failed to enable ADC (ADEN not set)")
 
     def adc_disable(self):
-        """
-        Disable ADC peripheral
+        """Disable ADC peripheral
 
         Properly stops any ongoing conversion before disabling to prevent
         leaving the ADC in an undefined state.
@@ -2064,8 +1993,7 @@ class PY32F003:
             print("ADC disabled")
 
     def adc_calibrate(self):
-        """
-        Calibrate ADC
+        """Calibrate ADC
 
         CRITICAL: ADC must be DISABLED (ADEN=0) before calibration can be performed.
         This is a hardware requirement - calibration will not work if ADC is enabled.
@@ -2102,8 +2030,7 @@ class PY32F003:
         raise RuntimeError("ADC calibration timeout")
 
     def adc_init(self, resolution_bits=12):
-        """
-        Initialize ADC with correct sequence
+        """Initialize ADC with correct sequence
 
         Performs complete initialization:
         1. Disables ADC if currently enabled
@@ -2161,8 +2088,7 @@ class PY32F003:
             print(f"ADC initialization complete ({resolution_bits}-bit resolution)")
 
     def adc_get_resolution_bits(self):
-        """
-        Get current ADC resolution in bits
+        """Get current ADC resolution in bits
 
         Returns:
             int: Current resolution (6, 8, 10, or 12 bits)
@@ -2179,8 +2105,7 @@ class PY32F003:
         return res_map[res_bits]
 
     def adc_get_max_value(self):
-        """
-        Get maximum ADC value based on current resolution
+        """Get maximum ADC value based on current resolution
 
         Returns:
             int: Maximum value (63 for 6-bit, 255 for 8-bit, 1023 for 10-bit, 4095 for 12-bit)
@@ -2189,8 +2114,7 @@ class PY32F003:
         return (1 << resolution) - 1
 
     def adc_select_channel(self, channel):
-        """
-        Select ADC channel for conversion
+        """Select ADC channel for conversion
 
         Args:
             channel: Channel number (0-13) or channel mask (e.g., ADC_CHANNEL_0)
@@ -2205,8 +2129,7 @@ class PY32F003:
         self.write_u32(self.ADC_CHSELR, channel_mask)
 
     def adc_read_channel(self, channel, configure_pin=True):
-        """
-        Read a single ADC channel
+        """Read a single ADC channel
 
         This method properly handles channel switching by:
           1. Stopping any ongoing conversion
@@ -2231,18 +2154,18 @@ class PY32F003:
         """
         # Pin mapping for external channels only
         pin_mapping = {
-            0: ('A', 0),   # CH0 = PA0
-            1: ('A', 1),   # CH1 = PA1
-            2: ('A', 2),   # CH2 = PA2
-            3: ('A', 3),   # CH3 = PA3
-            4: ('A', 4),   # CH4 = PA4
-            5: ('A', 5),   # CH5 = PA5
-            6: ('A', 6),   # CH6 = PA6
-            7: ('A', 7),   # CH7 = PA7
-            8: ('B', 0),   # CH8 = PB0
-            9: ('B', 1),   # CH9 = PB1
-            12: ('A', 13), # CH12 = PA13 (SWDIO)
-            13: ('A', 14), # CH13 = PA14 (SWCLK)
+            0: ("A", 0),   # CH0 = PA0
+            1: ("A", 1),   # CH1 = PA1
+            2: ("A", 2),   # CH2 = PA2
+            3: ("A", 3),   # CH3 = PA3
+            4: ("A", 4),   # CH4 = PA4
+            5: ("A", 5),   # CH5 = PA5
+            6: ("A", 6),   # CH6 = PA6
+            7: ("A", 7),   # CH7 = PA7
+            8: ("B", 0),   # CH8 = PB0
+            9: ("B", 1),   # CH9 = PB1
+            12: ("A", 13), # CH12 = PA13 (SWDIO)
+            13: ("A", 14), # CH13 = PA14 (SWCLK)
         }
         # Internal channels (10, 11) do not require pin configuration
 
@@ -2315,8 +2238,7 @@ class PY32F003:
         raise RuntimeError("ADC conversion timeout")
 
     def adc_read_voltage(self, channel, vref=3.3):
-        """
-        Read ADC channel and convert to voltage
+        """Read ADC channel and convert to voltage
 
         Args:
             channel: Channel number (0-13)
@@ -2335,8 +2257,7 @@ class PY32F003:
     # ========================================================================
 
     def __getattr__(self, name):
-        """
-        Dynamically create Pin objects for GPIO access
+        """Dynamically create Pin objects for GPIO access
 
         This allows elegant syntax like:
             mcu.PA0.high()
@@ -2346,15 +2267,15 @@ class PY32F003:
         Supports: PA0-PA15, PB0-PB15, PF0-PF3
         """
         # Match pattern like PA0, PB5, PF2
-        match = re.match(r'^P([ABF])(\d+)$', name)
+        match = re.match(r"^P([ABF])(\d+)$", name)
         if match:
             port, pin_str = match.groups()
             pin = int(pin_str)
 
             # Validate pin number
-            if port in ('A', 'B') and 0 <= pin <= 15:
+            if port in ("A", "B") and 0 <= pin <= 15:
                 return Pin(self, port, pin)
-            elif port == 'F' and 0 <= pin <= 3:
+            elif port == "F" and 0 <= pin <= 3:
                 return Pin(self, port, pin)
 
         # Not a pin - raise normal AttributeError
@@ -2366,8 +2287,7 @@ class PY32F003:
 # ========================================================================
 
 def _cleanup_all_connections():
-    """
-    Cleanup handler called when Python interpreter exits.
+    """Cleanup handler called when Python interpreter exits.
 
     This ensures all active debug connections are properly closed,
     preventing devices from being left in a halted state.
@@ -2388,7 +2308,7 @@ atexit.register(_cleanup_all_connections)
 PY32F030 = PY32F003
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     # Example usage
     print("PY32F003 Interactive Debugger Class")
     print("="*60)

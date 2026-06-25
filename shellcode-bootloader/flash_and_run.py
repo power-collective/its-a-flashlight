@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""
-flash_and_run.py - Flash any shellcode to PY32F030 for persistent boot.
+"""flash_and_run.py - Flash any shellcode to PY32F030 for persistent boot.
 
 Accepts either a .elf (extracts RAM address, entry, and binary automatically)
 or a raw .bin (requires --ram-addr). Writes a minimal boot stub + shellcode
@@ -52,21 +51,20 @@ PREAMBLE_SIZE = (len(_PREAMBLE) + 3) & ~3   # padded length when included
 
 
 def parse_elf(path: Path) -> dict:
-    """
-    Parse an ARM ELF to extract entry point, load address, SP hint, and binary.
+    """Parse an ARM ELF to extract entry point, load address, SP hint, and binary.
     Uses arm-none-eabi-objcopy for binary extraction and reads ELF header directly.
     """
     data = path.read_bytes()
 
     # Validate ELF magic
-    if data[:4] != b'\x7fELF':
+    if data[:4] != b"\x7fELF":
         raise ValueError(f"{path} is not an ELF file")
 
     # ELF32 header
-    e_entry = struct.unpack_from('<I', data, 0x18)[0]
-    e_shoff = struct.unpack_from('<I', data, 0x20)[0]
-    e_shentsize = struct.unpack_from('<H', data, 0x2E)[0]
-    e_shnum = struct.unpack_from('<H', data, 0x30)[0]
+    e_entry = struct.unpack_from("<I", data, 0x18)[0]
+    e_shoff = struct.unpack_from("<I", data, 0x20)[0]
+    e_shentsize = struct.unpack_from("<H", data, 0x2E)[0]
+    e_shnum = struct.unpack_from("<H", data, 0x30)[0]
 
     # Parse section headers to find actual load address and BSS end
     # (program headers may have alignment padding that inflates VMA)
@@ -75,10 +73,10 @@ def parse_elf(path: Path) -> dict:
     bss_end = 0
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
-        sh_type = struct.unpack_from('<I', data, off + 4)[0]
-        sh_flags = struct.unpack_from('<I', data, off + 8)[0]
-        sh_addr = struct.unpack_from('<I', data, off + 12)[0]
-        sh_size = struct.unpack_from('<I', data, off + 20)[0]
+        sh_type = struct.unpack_from("<I", data, off + 4)[0]
+        sh_flags = struct.unpack_from("<I", data, off + 8)[0]
+        sh_addr = struct.unpack_from("<I", data, off + 12)[0]
+        sh_size = struct.unpack_from("<I", data, off + 20)[0]
         if sh_flags & SHF_ALLOC and sh_addr > 0:
             if load_addr is None or sh_addr < load_addr:
                 load_addr = sh_addr
@@ -99,10 +97,10 @@ def parse_elf(path: Path) -> dict:
 
     # Extract binary via objcopy
     try:
-        with tempfile.NamedTemporaryFile(suffix='.bin', delete=False) as tmp:
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
             tmp_path = tmp.name
         subprocess.run(
-            ['arm-none-eabi-objcopy', '-O', 'binary', str(path), tmp_path],
+            ["arm-none-eabi-objcopy", "-O", "binary", str(path), tmp_path],
             capture_output=True, check=True
         )
         binary = Path(tmp_path).read_bytes()
@@ -113,18 +111,17 @@ def parse_elf(path: Path) -> dict:
         )
 
     return {
-        'binary': binary,
-        'ram_addr': ram_addr,
-        'entry': e_entry,
-        'sp': sp,
-        'bss_end': bss_end,
+        "binary": binary,
+        "ram_addr": ram_addr,
+        "entry": e_entry,
+        "sp": sp,
+        "bss_end": bss_end,
     }
 
 
 def build_flash_image(shellcode: bytes, ram_address: int,
                       sp: int = 0x20002000, init_clocks: bool = False) -> bytes:
-    """
-    Build a flash image: vector table + [preamble] + copy stub + shellcode.
+    """Build a flash image: vector table + [preamble] + copy stub + shellcode.
 
     The copy stub is hand-assembled Thumb code that copies the shellcode
     from flash to RAM and branches to it.
@@ -134,11 +131,11 @@ def build_flash_image(shellcode: bytes, ram_address: int,
     preamble configures HSI=24MHz + GPIO/ADC/timer/RTC clocks, then falls
     through into the copy stub.
     """
-    preamble = bytearray(_PREAMBLE) if init_clocks else b''
+    preamble = bytearray(_PREAMBLE) if init_clocks else b""
     if init_clocks:
         # Pad preamble so the copy stub stays word-aligned.
         while len(preamble) % 4:
-            preamble += b'\x00'
+            preamble += b"\x00"
     preamble_size = len(preamble)
 
     stub_offset = VECTOR_TABLE_SIZE + preamble_size
@@ -172,25 +169,25 @@ def build_flash_image(shellcode: bytes, ram_address: int,
         pc = (instr_offset + 4) & ~3
         imm = literal_offset - pc
         assert 0 <= imm < 1024 and imm % 4 == 0
-        return struct.pack('<H', 0x4800 | (rt << 8) | (imm // 4))
+        return struct.pack("<H", 0x4800 | (rt << 8) | (imm // 4))
 
     stub = bytearray()
     stub += thumb_ldr_pc(0, 0x00, 0x18)
     stub += thumb_ldr_pc(1, 0x02, 0x1C)
     stub += thumb_ldr_pc(2, 0x04, 0x20)
     stub += thumb_ldr_pc(4, 0x06, 0x24)
-    stub += struct.pack('<H', 0x680B)      # ldr r3, [r1, #0]
-    stub += struct.pack('<H', 0x6003)      # str r3, [r0, #0]
-    stub += struct.pack('<H', 0x3004)      # adds r0, #4
-    stub += struct.pack('<H', 0x3104)      # adds r1, #4
-    stub += struct.pack('<H', 0x3A04)      # subs r2, #4
-    stub += struct.pack('<H', 0xD1F9)      # bne -14
-    stub += struct.pack('<H', 0x4720)      # bx r4
-    stub += struct.pack('<H', 0xBF00)      # nop
-    stub += struct.pack('<I', ram_address)
-    stub += struct.pack('<I', shellcode_flash_addr)
-    stub += struct.pack('<I', shellcode_len_aligned)
-    stub += struct.pack('<I', ram_address | 1)  # Thumb entry
+    stub += struct.pack("<H", 0x680B)      # ldr r3, [r1, #0]
+    stub += struct.pack("<H", 0x6003)      # str r3, [r0, #0]
+    stub += struct.pack("<H", 0x3004)      # adds r0, #4
+    stub += struct.pack("<H", 0x3104)      # adds r1, #4
+    stub += struct.pack("<H", 0x3A04)      # subs r2, #4
+    stub += struct.pack("<H", 0xD1F9)      # bne -14
+    stub += struct.pack("<H", 0x4720)      # bx r4
+    stub += struct.pack("<H", 0xBF00)      # nop
+    stub += struct.pack("<I", ram_address)
+    stub += struct.pack("<I", shellcode_flash_addr)
+    stub += struct.pack("<I", shellcode_len_aligned)
+    stub += struct.pack("<I", ram_address | 1)  # Thumb entry
     # Trap handler (b .) at the end of the stub region. All fault/default
     # vectors point here, NOT at the copy stub: an application that seeds its
     # own RAM vector table by copying this flash table (when VTOR is still 0 at
@@ -198,8 +195,8 @@ def build_flash_image(shellcode: bytes, ram_address: int,
     # handler, so any stray exception would re-run the loader -> HardFault.
     # A 2-byte infinite loop is a safe, inert default handler.
     trap_off_in_stub = len(stub)
-    stub += struct.pack('<H', 0xE7FE)      # b .  (trap: spin forever)
-    stub += b'\x00' * (STUB_SIZE - len(stub))
+    stub += struct.pack("<H", 0xE7FE)      # b .  (trap: spin forever)
+    stub += b"\x00" * (STUB_SIZE - len(stub))
     trap_entry = FLASH_BASE + stub_offset + trap_off_in_stub + 1  # Thumb bit
 
     # --- Vector table ---
@@ -208,10 +205,10 @@ def build_flash_image(shellcode: bytes, ram_address: int,
     # inert trap handler.
     stub_entry = FLASH_BASE + stub_offset + 1  # Thumb bit
     reset_entry = (FLASH_BASE + VECTOR_TABLE_SIZE + 1) if init_clocks else stub_entry
-    vectors = struct.pack('<I', sp)
-    vectors += struct.pack('<I', reset_entry)
+    vectors = struct.pack("<I", sp)
+    vectors += struct.pack("<I", reset_entry)
     for _ in range(VECTOR_TABLE_ENTRIES - 2):
-        vectors += struct.pack('<I', trap_entry)
+        vectors += struct.pack("<I", trap_entry)
 
     return vectors + bytes(preamble) + bytes(stub) + shellcode
 
@@ -220,7 +217,7 @@ def pad_to_page(data: bytes) -> bytes:
     """Pad data to a multiple of PAGE_SIZE with 0xFF."""
     remainder = len(data) % PAGE_SIZE
     if remainder:
-        data += b'\xff' * (PAGE_SIZE - remainder)
+        data += b"\xff" * (PAGE_SIZE - remainder)
     return data
 
 
@@ -244,7 +241,7 @@ def flash_write(mcu, image: bytes, verify: bool = False):
     for i in range(num_pages):
         page_addr = FLASH_BASE + i * PAGE_SIZE
         page_data = padded[i * PAGE_SIZE:(i + 1) * PAGE_SIZE]
-        if page_data == b'\xff' * PAGE_SIZE:
+        if page_data == b"\xff" * PAGE_SIZE:
             continue
         mcu.flash_program_page_128(page_addr, page_data)
         programmed += 1
@@ -252,10 +249,10 @@ def flash_write(mcu, image: bytes, verify: bool = False):
     print(f"  Programmed {programmed} pages")
 
     if verify:
-        print("  Verifying...", end='')
+        print("  Verifying...", end="")
         errors = 0
         for i in range(0, len(image), 4):
-            expected = int.from_bytes(image[i:i+4].ljust(4, b'\xff'), 'little')
+            expected = int.from_bytes(image[i:i+4].ljust(4, b"\xff"), "little")
             actual = mcu.read_u32(FLASH_BASE + i)
             if actual != expected:
                 if errors == 0:
@@ -293,8 +290,8 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
     num_sectors = (len(image) + SECTOR_SIZE - 1) // SECTOR_SIZE
     for i in range(num_sectors):
         addr = FLASH_BASE + i * SECTOR_SIZE
-        reply = rsp.fetch(b'vFlashErase:%x,%x' % (addr, SECTOR_SIZE))
-        if reply != b'OK':
+        reply = rsp.fetch(b"vFlashErase:%x,%x" % (addr, SECTOR_SIZE))
+        if reply != b"OK":
             raise RuntimeError(f"vFlashErase 0x{addr:08X} failed: {reply!r}")
         print(f"  Erased 0x{addr:08X}")
 
@@ -310,7 +307,7 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
     # get_packet_size() helper, but exposes the negotiated feature dict; read
     # PacketSize from there with a conservative fallback if it's absent.
     try:
-        pkt_size = int(rsp.feats[b'PacketSize'], 16)
+        pkt_size = int(rsp.feats[b"PacketSize"], 16)
     except (KeyError, AttributeError, TypeError, ValueError):
         pkt_size = 0x400  # BMP default observed in the connect log
     max_payload = max(128, (pkt_size - 32) // 2)
@@ -327,11 +324,11 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
         # NOTE: do NOT pre-escape the binary payload. pyrsp's pack() already
         # escapes RSP-special bytes ($ # } *) when framing the packet; escaping
         # here too would double-escape and corrupt those bytes in flash.
-        pkt = b'vFlashWrite:%x:' % addr + chunk
+        pkt = b"vFlashWrite:%x:" % addr + chunk
         # Report each chunk *before* sending so a hang/fault is pinned to a
         # specific offset, and surface the real exception instead of letting it
         # propagate silently into the context-manager cleanup.
-        print(f"    vFlashWrite 0x{addr:08X} (+{len(chunk)}B)...", end='', flush=True)
+        print(f"    vFlashWrite 0x{addr:08X} (+{len(chunk)}B)...", end="", flush=True)
         try:
             reply = rsp.fetch(pkt)
         except Exception as e:
@@ -339,7 +336,7 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
             raise RuntimeError(
                 f"vFlashWrite 0x{addr:08X} raised after {written}B written: "
                 f"{type(e).__name__}: {e}") from e
-        if reply != b'OK':
+        if reply != b"OK":
             print(f" BAD {reply!r}", flush=True)
             raise RuntimeError(f"vFlashWrite 0x{addr:08X} failed: {reply!r}")
         print(" OK", flush=True)
@@ -347,13 +344,13 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
         offset += len(chunk)
     print(f"  Wrote {written} bytes")
 
-    reply = rsp.fetch(b'vFlashDone')
-    if reply != b'OK':
+    reply = rsp.fetch(b"vFlashDone")
+    if reply != b"OK":
         raise RuntimeError(f"vFlashDone failed: {reply!r}")
     print("  Flash committed")
 
     if verify:
-        print("  Verifying...", end='')
+        print("  Verifying...", end="")
         # Read back in blocks via raw 'm addr,len' and RLE-decode the hex reply.
         # (mcu.read_u32 / rsp.dump don't RLE-decode 'm' replies, so they
         # mis-parse any run of repeated bytes; flash is full of them.)
@@ -363,7 +360,7 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
         addr = FLASH_BASE
         while len(actual) < len(image):
             n = min(read_block, len(image) - len(actual))
-            reply = rsp.fetch(b'm%x,%x' % (addr, n)).decode('ascii')
+            reply = rsp.fetch(b"m%x,%x" % (addr, n)).decode("ascii")
             hexstr = gdb_rle_decode(reply)
             if len(hexstr) != n * 2:
                 raise RuntimeError(
@@ -404,34 +401,34 @@ Examples:
         """
     )
 
-    parser.add_argument('input_file', help='Shellcode .elf or .bin file')
-    parser.add_argument('-d', '--device', default='127.0.0.1:1337',
-                        help='GDB device (default: 127.0.0.1:1337)')
-    parser.add_argument('-v', '--verify', action='store_true',
-                        help='Verify flash after programming')
-    parser.add_argument('--no-reset', action='store_true',
-                        help='Do not reset MCU after flashing')
-    parser.add_argument('--ram-addr', type=lambda x: int(x, 0), default=None,
-                        help='RAM address (required for .bin, auto-detected for .elf)')
-    parser.add_argument('--sp', type=lambda x: int(x, 0), default=None,
-                        help='Initial stack pointer (default: auto from ELF or 0x20002000)')
-    parser.add_argument('--dump-image', type=str, default=None,
-                        help='Save flash image to file instead of flashing')
-    parser.add_argument('--reset-first', action='store_true',
-                        help='Reset and halt the MCU before flashing.')
-    parser.add_argument('--manual-flash', action='store_true',
-                        help='Use legacy manual FLASH_KEYR unlock + page program '
-                             'instead of the probe-native vFlash path. Does not '
-                             'work through a Black Magic Probe.')
-    parser.add_argument('--init-clocks', action='store_true',
-                        help='Prepend a clock/peripheral init preamble (HSI 24MHz '
-                             '+ GPIO/ADC/timer/RTC clocks). Needed for shellcode '
-                             'that assumed the original app already configured them.')
-    parser.add_argument('--disable-chargers', action='store_true',
-                        help='BD0053 only: drive PB4 (U1) and PF1 (U4) high after '
-                             'attach to disable the LiPo chargers before flashing. '
-                             'Prevents charger inrush from browning out VDD (MCU '
-                             'runs straight off the LiPo) and faulting SWD mid-flash.')
+    parser.add_argument("input_file", help="Shellcode .elf or .bin file")
+    parser.add_argument("-d", "--device", default="127.0.0.1:1337",
+                        help="GDB device (default: 127.0.0.1:1337)")
+    parser.add_argument("-v", "--verify", action="store_true",
+                        help="Verify flash after programming")
+    parser.add_argument("--no-reset", action="store_true",
+                        help="Do not reset MCU after flashing")
+    parser.add_argument("--ram-addr", type=lambda x: int(x, 0), default=None,
+                        help="RAM address (required for .bin, auto-detected for .elf)")
+    parser.add_argument("--sp", type=lambda x: int(x, 0), default=None,
+                        help="Initial stack pointer (default: auto from ELF or 0x20002000)")
+    parser.add_argument("--dump-image", type=str, default=None,
+                        help="Save flash image to file instead of flashing")
+    parser.add_argument("--reset-first", action="store_true",
+                        help="Reset and halt the MCU before flashing.")
+    parser.add_argument("--manual-flash", action="store_true",
+                        help="Use legacy manual FLASH_KEYR unlock + page program "
+                             "instead of the probe-native vFlash path. Does not "
+                             "work through a Black Magic Probe.")
+    parser.add_argument("--init-clocks", action="store_true",
+                        help="Prepend a clock/peripheral init preamble (HSI 24MHz "
+                             "+ GPIO/ADC/timer/RTC clocks). Needed for shellcode "
+                             "that assumed the original app already configured them.")
+    parser.add_argument("--disable-chargers", action="store_true",
+                        help="BD0053 only: drive PB4 (U1) and PF1 (U4) high after "
+                             "attach to disable the LiPo chargers before flashing. "
+                             "Prevents charger inrush from browning out VDD (MCU "
+                             "runs straight off the LiPo) and faulting SWD mid-flash.")
 
     args = parser.parse_args()
 
@@ -442,14 +439,14 @@ Examples:
 
     # Determine if ELF or raw binary
     header = input_path.read_bytes()[:4]
-    is_elf = (header == b'\x7fELF')
+    is_elf = (header == b"\x7fELF")
 
     if is_elf:
         print(f"Parsing ELF: {input_path}")
         info = parse_elf(input_path)
-        shellcode = info['binary']
-        ram_addr = args.ram_addr or info['ram_addr']
-        sp = args.sp or info['sp']
+        shellcode = info["binary"]
+        ram_addr = args.ram_addr or info["ram_addr"]
+        sp = args.sp or info["sp"]
         print(f"  Entry:    0x{info['entry']:08X}")
         print(f"  RAM addr: 0x{ram_addr:08X}")
         print(f"  BSS end:  0x{info['bss_end']:08X}")
@@ -538,5 +535,5 @@ Examples:
         return 1
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     exit(main())
