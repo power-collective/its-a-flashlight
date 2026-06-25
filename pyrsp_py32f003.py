@@ -564,6 +564,25 @@ class PY32F003:
                 print(f"    Connection test failed: {e}")
             return False
 
+    def _first_responding_device(self, patterns):
+        """Return the first globbed device that responds to GDB, or None.
+
+        Each pattern is expanded with glob and the matches tried in sorted
+        order; the first one that passes _verify_gdb_device wins.
+        """
+        for pattern in patterns:
+            devices = sorted(_glob.glob(pattern))
+            if self.verbose and devices:
+                print(f"Found {len(devices)} device(s) matching {pattern}")
+            for dev in devices:
+                if self.verbose:
+                    print(f"  Trying {dev}...")
+                if self._verify_gdb_device(dev):
+                    if self.verbose:
+                        print(f"  ✓ Verified GDB device: {dev}")
+                    return dev
+        return None
+
     def _detect_device(self, device):
         """Auto-detect Black Magic Probe device or validate TCP address
 
@@ -581,51 +600,30 @@ class PY32F003:
             return device
 
         if device is None:
-            # Auto-detect using common patterns
+            # Auto-detect across the common serial patterns.
             patterns = [
                 "/dev/cu.usbmodem*",     # macOS
                 "/dev/ttyACM*",          # Linux
                 "/dev/ttyBmpGdb",        # Linux with udev rule
             ]
-            for pattern in patterns:
-                devices = sorted(_glob.glob(pattern))
-                if self.verbose and devices:
-                    print(f"Found {len(devices)} device(s) matching {pattern}")
-
-                # Try each device until we find one that responds to GDB
-                for dev in devices:
-                    if self.verbose:
-                        print(f"  Trying {dev}...")
-                    if self._verify_gdb_device(dev):
-                        if self.verbose:
-                            print(f"  ✓ Verified GDB device: {dev}")
-                        return dev
-
+            dev = self._first_responding_device(patterns)
+            if dev is not None:
+                return dev
             # No serial devices found - default to localhost:1337 (probe-rs gdb server)
             if self.verbose:
                 print("No serial Black Magic Probe found, defaulting to localhost:1337")
             return "localhost:1337"
-        elif "*" in device or "?" in device:
-            # User provided glob pattern - verify each match
-            devices = sorted(_glob.glob(device))
-            if not devices:
+
+        if "*" in device or "?" in device:
+            # User-supplied glob pattern.
+            dev = self._first_responding_device([device])
+            if dev is not None:
+                return dev
+            if not _glob.glob(device):
                 # No devices match glob pattern - default to localhost:1337
                 if self.verbose:
                     print(f"No devices found matching pattern '{device}', defaulting to localhost:1337")
                 return "localhost:1337"
-
-            if self.verbose:
-                print(f"Found {len(devices)} device(s) matching {device}")
-
-            # Try each device until we find one that responds to GDB
-            for dev in devices:
-                if self.verbose:
-                    print(f"  Trying {dev}...")
-                if self._verify_gdb_device(dev):
-                    if self.verbose:
-                        print(f"  ✓ Verified GDB device: {dev}")
-                    return dev
-
             raise RuntimeError(f"Found devices matching {device}, but none responded to GDB")
 
         # Specific device path provided - verify it
