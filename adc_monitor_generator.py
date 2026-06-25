@@ -338,7 +338,7 @@ def generate_config_header(channels: List[int],
         pwm_arr = 999
 
         # Triangle LUT with gamma correction, 10x dimmed
-        ind_brightness_div = 10
+        ind_brightness_div = 1
         ind_max_duty = pwm_arr // ind_brightness_div
         ind_lut_size = 60
         ind_lut = generate_indicator_lut(pwm_arr, ind_lut_size, ind_brightness_div)

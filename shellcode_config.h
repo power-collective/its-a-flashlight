@@ -76,20 +76,20 @@
 #define INDICATOR_AF_NUM        2
 #define INDICATOR_PWM_PSC       23U    // 24MHz / 24 = 1MHz tick
 #define INDICATOR_PWM_ARR       999U    // 1MHz / 1000 = 1kHz PWM
-#define INDICATOR_MAX_DUTY      99U    // peak brightness (ARR/10)
+#define INDICATOR_MAX_DUTY      999U    // peak brightness (ARR/1)
 #define INDICATOR_LUT_SIZE      60
 #define INDICATOR_PRESCALE      1U    // LUT advance every 1 ticks (6.0s cycle)
 #define INDICATOR_WARNING_VREFINT_THRESHOLD 1404  // VREFINT > 1404 means VCC < 3500mV -> 2x breath
 #define INDICATOR_LOW_VREFINT_THRESHOLD     1489  // VREFINT > 1489 means VCC < 3300mV -> 4x breath
 
-// Gamma-corrected triangle wave LUT (0.5Hz, 6.0s period, prescale=1)
+// Gamma-corrected triangle wave LUT (2.0Hz, 6.0s period, prescale=1)
 static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {
-       0,    0,    0,    1,    1,    2,    3,    4,    6,    8,
-      10,   12,   14,   17,   20,   23,   27,   31,   35,   39,
-      44,   49,   54,   59,   65,   71,   78,   85,   92,   99,
-      99,   92,   85,   78,   71,   65,   59,   54,   49,   44,
-      39,   35,   31,   27,   23,   20,   17,   14,   12,   10,
-       8,    6,    4,    3,    2,    1,    1,    0,    0,    0,
+       0,    1,    3,    7,   13,   21,   31,   44,   59,   76,
+      96,  118,  143,  171,  201,  234,  270,  309,  350,  394,
+     441,  491,  544,  600,  659,  721,  786,  854,  925,  999,
+     999,  925,  854,  786,  721,  659,  600,  544,  491,  441,
+     394,  350,  309,  270,  234,  201,  171,  143,  118,   96,
+      76,   59,   44,   31,   21,   13,    7,    3,    1,    0,
 };
 
 // ADC pin configuration (generated)
