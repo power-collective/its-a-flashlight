@@ -314,6 +314,7 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
     # Keep payload a power-of-two-ish page multiple for tidy addressing.
     write_chunk = min(SECTOR_SIZE, (max_payload // PAGE_SIZE) * PAGE_SIZE or PAGE_SIZE)
 
+    verbose = getattr(mcu, "verbose", False)
     print(f"  Writing {len(image)} bytes in {write_chunk}-byte chunks "
           f"(PacketSize={pkt_size})")
     written = 0
@@ -325,21 +326,27 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
         # escapes RSP-special bytes ($ # } *) when framing the packet; escaping
         # here too would double-escape and corrupt those bytes in flash.
         pkt = b"vFlashWrite:%x:" % addr + chunk
-        # Report each chunk *before* sending so a hang/fault is pinned to a
-        # specific offset, and surface the real exception instead of letting it
-        # propagate silently into the context-manager cleanup.
-        print(f"    vFlashWrite 0x{addr:08X} (+{len(chunk)}B)...", end="", flush=True)
+        # Under --verbose, report each chunk *before* sending so a hang/fault is
+        # pinned to a specific offset. The raised RuntimeError already carries
+        # the offset + bytes-written + reply, so a non-verbose run loses nothing
+        # diagnostically.
+        if verbose:
+            print(f"    vFlashWrite 0x{addr:08X} (+{len(chunk)}B)...", end="", flush=True)
         try:
             reply = rsp.fetch(pkt)
         except Exception as e:
-            print(f" EXC {type(e).__name__}: {e}", flush=True)
+            if verbose:
+                print(" EXC", flush=True)
             raise RuntimeError(
                 f"vFlashWrite 0x{addr:08X} raised after {written}B written: "
                 f"{type(e).__name__}: {e}") from e
         if reply != b"OK":
-            print(f" BAD {reply!r}", flush=True)
-            raise RuntimeError(f"vFlashWrite 0x{addr:08X} failed: {reply!r}")
-        print(" OK", flush=True)
+            if verbose:
+                print(" BAD", flush=True)
+            raise RuntimeError(f"vFlashWrite 0x{addr:08X} failed after "
+                               f"{written}B written: {reply!r}")
+        if verbose:
+            print(" OK", flush=True)
         written += len(chunk)
         offset += len(chunk)
     print(f"  Wrote {written} bytes")
