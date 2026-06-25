@@ -406,32 +406,39 @@ static void __attribute__((noinline)) strobe_set(int on) {
 }
 
 // Feed one tick of range state into the gesture recognizer. Returns 1 when a
-// full LOW->MID->LOW->MID sequence completes within the time window (the caller
-// then toggles strobe). The window is armed on the first LOW->MID edge and
+// full LOW->MID->LOW->MID dwell sequence completes within the time window (the
+// caller then toggles strobe). The window is armed on the first LOW dwell and
 // expires after STROBE_GESTURE_WINDOW_TICKS, resetting the matcher.
+//
+// The physical switch order is LOW -> HIGH -> MID, so toggling it back and
+// forth unavoidably transits HIGH. Only the LOW(1) and MID(2) *dwell* states
+// drive the matcher; HIGH(3) and none(0) are pure transit -- they never
+// advance, reset, or refresh the matcher (the window keeps counting down).
+// gesture_prev_state tracks the last dwell acted on, so a LOW->HIGH->LOW bounce
+// back to the same dwell is not counted as two dwells.
 static inline int gesture_feed(uint8_t range_state) {
     // Tick down the active window; a timeout aborts a partial gesture.
     if (gesture_step > 0) {
-        if (gesture_ticks == 0) {
+        if (gesture_ticks == 0)
             gesture_step = 0;
-        } else {
+        else
             gesture_ticks--;
-        }
     }
 
-    // Only act on transitions between distinct states, and only care about the
-    // LOW(1) and MID(2) states that make up the gesture. HIGH or out-of-range
-    // readings that differ from LOW/MID abort any partial match.
-    uint8_t prev = gesture_prev_state;
-    gesture_prev_state = range_state;
-    if (range_state == prev)
+    // HIGH / none are transit states: ignore them entirely.
+    if (range_state != 1 && range_state != 2)
         return 0;
 
-    // Expected alternation: L,M,L,M -> step 1,2,3,4.
-    uint8_t want_mid = (gesture_step & 1U);  // even step -> expect MID next
+    // Only react to a change to a *new* dwell state (LOW<->MID).
+    if (range_state == gesture_prev_state)
+        return 0;
+    gesture_prev_state = range_state;
+
+    // Expected alternation: L,M,L,M -> step 1,2,3,4 (odd step => expect MID).
+    uint8_t want_mid = (gesture_step & 1U);
     if (!want_mid && range_state == 1) {        // expect LOW
         if (gesture_step == 0)
-            gesture_ticks = STROBE_GESTURE_WINDOW_TICKS;  // arm window
+            gesture_ticks = STROBE_GESTURE_WINDOW_TICKS;  // arm window on 1st LOW
         gesture_step++;
     } else if (want_mid && range_state == 2) {  // expect MID
         gesture_step++;
@@ -439,17 +446,14 @@ static inline int gesture_feed(uint8_t range_state) {
             gesture_step = 0;
             return 1;
         }
-    } else if (range_state == 1 || range_state == 2) {
-        // A LOW/MID transition that breaks the pattern: restart, treating a
-        // leading LOW as the new step 1 so a fresh gesture isn't dropped.
-        if (range_state == 1) {
-            gesture_step = 1;
-            gesture_ticks = STROBE_GESTURE_WINDOW_TICKS;
-        } else {
-            gesture_step = 0;
-        }
+    } else if (range_state == 1) {
+        // A LOW that breaks the pattern (e.g. M->L when a MID was expected):
+        // restart, treating this LOW as the new step 1 so a fresh gesture that
+        // begins mid-stream isn't dropped.
+        gesture_step = 1;
+        gesture_ticks = STROBE_GESTURE_WINDOW_TICKS;
     } else {
-        // HIGH or none: abort partial gesture.
+        // MID when a LOW was expected: not a valid start, drop partial match.
         gesture_step = 0;
     }
     return 0;
