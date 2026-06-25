@@ -279,27 +279,29 @@ class PY32F003:
     BSRR_OFFSET = 0x18     # Bit set/reset register
     BRR_OFFSET = 0x28      # Bit reset register
 
-    # Computed GPIO register addresses
+    # Computed GPIO register addresses. The per-port/per-register properties
+    # below are thin conveniences over _reg(port, offset); add more as needed
+    # rather than reintroducing the hand-written cross product.
     @property
-    def GPIOA_MODER(self): return self.GPIOA_BASE + self.MODER_OFFSET
+    def GPIOA_MODER(self): return self._reg("A", self.MODER_OFFSET)
     @property
-    def GPIOA_IDR(self): return self.GPIOA_BASE + self.IDR_OFFSET
+    def GPIOA_IDR(self): return self._reg("A", self.IDR_OFFSET)
     @property
-    def GPIOA_ODR(self): return self.GPIOA_BASE + self.ODR_OFFSET
+    def GPIOA_ODR(self): return self._reg("A", self.ODR_OFFSET)
 
     @property
-    def GPIOB_MODER(self): return self.GPIOB_BASE + self.MODER_OFFSET
+    def GPIOB_MODER(self): return self._reg("B", self.MODER_OFFSET)
     @property
-    def GPIOB_IDR(self): return self.GPIOB_BASE + self.IDR_OFFSET
+    def GPIOB_IDR(self): return self._reg("B", self.IDR_OFFSET)
     @property
-    def GPIOB_ODR(self): return self.GPIOB_BASE + self.ODR_OFFSET
+    def GPIOB_ODR(self): return self._reg("B", self.ODR_OFFSET)
 
     @property
-    def GPIOF_MODER(self): return self.GPIOF_BASE + self.MODER_OFFSET
+    def GPIOF_MODER(self): return self._reg("F", self.MODER_OFFSET)
     @property
-    def GPIOF_IDR(self): return self.GPIOF_BASE + self.IDR_OFFSET
+    def GPIOF_IDR(self): return self._reg("F", self.IDR_OFFSET)
     @property
-    def GPIOF_ODR(self): return self.GPIOF_BASE + self.ODR_OFFSET
+    def GPIOF_ODR(self): return self._reg("F", self.ODR_OFFSET)
 
     # Flash registers
     FLASH_ACR = 0x40022000
@@ -1160,6 +1162,10 @@ class PY32F003:
         if port not in bases:
             raise ValueError(f"Invalid port '{port}'. Must be A, B, or F")
         return bases[port]
+
+    def _reg(self, port, offset):
+        """Absolute address of a GPIO register: base(port) + offset."""
+        return self._get_gpio_base(port) + offset
 
     def gpio_set_mode(self, port, pin, mode):
         """Set GPIO pin mode
