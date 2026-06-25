@@ -179,6 +179,8 @@ def generate_config_header(channels: List[int],
                            wake_pin: int = 2,
                            wake_port: str = 'A',
                            pwm_mode: bool = False,
+                           pwm_duty_high: float = 80.0,
+                           pwm_duty_mid: float = 10.0,
                            indicator_port: Optional[str] = None,
                            indicator_pin: Optional[int] = None,
                            indicator_active_low: int = 1,
@@ -271,16 +273,20 @@ def generate_config_header(channels: List[int],
     if pwm_mode:
         # 24MHz / (PSC+1) / (ARR+1) = PWM frequency
         # PSC=23 -> 1MHz tick, ARR=999 -> 1kHz PWM (1ms period)
-        # At 5% duty: 50us on-time — plenty for pFET gate switching
         pwm_psc = 23
         pwm_arr = 999
-        pwm_ccr_high = 500   # 50% duty (500/1000)
-        pwm_ccr_mid = 50     # 5% duty (50/1000)
+        # Duty cycles are configurable (percent of period). CCR = duty% * (ARR+1),
+        # so they stay correct if ARR changes. Outputs are inverted-polarity pFET
+        # gates, so higher duty = more conduction. Defaults raised to 80%/10%
+        # after current-limiting resistors were added to the load.
+        steps = pwm_arr + 1
+        pwm_ccr_high = round(pwm_duty_high / 100.0 * steps)
+        pwm_ccr_mid = round(pwm_duty_mid / 100.0 * steps)
         lines += [
             f"#define PWM_PSC             {pwm_psc}U    // 24MHz / 24 = 1MHz tick",
             f"#define PWM_ARR             {pwm_arr}U    // 1MHz / 1000 = 1kHz PWM",
-            f"#define PWM_CCR_HIGH        {pwm_ccr_high}U   // 50% duty (switch HIGH)",
-            f"#define PWM_CCR_MID         {pwm_ccr_mid}U    // 5% duty (switch MID)",
+            f"#define PWM_CCR_HIGH        {pwm_ccr_high}U   // {pwm_duty_high:g}% duty (switch HIGH)",
+            f"#define PWM_CCR_MID         {pwm_ccr_mid}U    // {pwm_duty_mid:g}% duty (switch MID)",
             f"#define PWM_CCR_OFF         0U      // 0% duty (switch OFF)",
             "",
             "// PWM frequency adjustment notes:",
@@ -290,9 +296,10 @@ def generate_config_header(channels: List[int],
             "//   40kHz:           PSC=0,  ARR=599  -> 600 duty steps, 25us period",
             "//   100Hz:           PSC=23, ARR=9999 -> 10000 duty steps, 10ms period",
             "//   Higher freq = less audible whine but shorter gate on-time.",
-            "//   At 5% duty, on-time = period * 0.05. Ensure this exceeds",
-            "//   gate RC time constant (typ. ~1us for small SOT23 pFETs).",
-            "//   Scale CCR values proportionally when changing ARR.",
+            "//   On-time = period * duty. Ensure it exceeds the gate RC time",
+            "//   constant (typ. ~1us for small SOT23 pFETs).",
+            "//   CCR is derived as duty% * (ARR+1); set duty via the generator's",
+            "//   --pwm-duty-high / --pwm-duty-mid flags.",
             "",
             "// Strobe mode: a LOW->MID->LOW->MID gesture (switch off/on twice)",
             "// within STROBE_GESTURE_WINDOW_TICKS toggles a 12Hz/50% strobe on the",
@@ -577,6 +584,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
                                     deep_sleep_timeout_hours: float = 0,
                                     deep_sleep_battery_mv: int = 0,
                                     pwm_mode: bool = False,
+                                    pwm_duty_high: float = 80.0,
+                                    pwm_duty_mid: float = 10.0,
                                     indicator_pin: Optional[str] = None,
                                     indicator_active_low: bool = True,
                                     indicator_speed: float = 0.1,
@@ -764,6 +773,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         wake_pin=wake_pin,
         wake_port=wake_port,
         pwm_mode=pwm_mode,
+        pwm_duty_high=pwm_duty_high,
+        pwm_duty_mid=pwm_duty_mid,
         indicator_port=ind_port,
         indicator_pin=ind_pin,
         indicator_active_low=1 if indicator_active_low else 0,
@@ -926,7 +937,12 @@ Examples:
 
     parser.add_argument('--pwm-mode', action='store_true',
                         help='Use TIM1 PWM on PB3 (CH2) and PA11 (CH4) instead of GPIO bang. '
-                             'Switch position controls duty cycle: OFF=0%%, MID=5%%, HIGH=50%%')
+                             'Switch position controls duty cycle: OFF=0%%, MID and HIGH '
+                             'set by --pwm-duty-mid / --pwm-duty-high')
+    parser.add_argument('--pwm-duty-high', type=float, default=80.0,
+                        help='PWM duty %% for the HIGH switch position (default: 80)')
+    parser.add_argument('--pwm-duty-mid', type=float, default=10.0,
+                        help='PWM duty %% for the MID switch position (default: 10)')
 
     parser.add_argument('--indicator-pin', type=str, default=None,
                         help='GPIO for the breathing indicator LED (PWM mode only). '
@@ -968,6 +984,8 @@ Examples:
         deep_sleep_timeout_hours=args.deep_sleep_timeout,
         deep_sleep_battery_mv=args.deep_sleep_battery,
         pwm_mode=args.pwm_mode,
+        pwm_duty_high=args.pwm_duty_high,
+        pwm_duty_mid=args.pwm_duty_mid,
         indicator_pin=args.indicator_pin,
         indicator_active_low=not args.indicator_active_high,
         indicator_speed=args.indicator_speed,

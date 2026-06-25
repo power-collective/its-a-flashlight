@@ -43,8 +43,8 @@
 #define PWM_MODE            1
 #define PWM_PSC             23U    // 24MHz / 24 = 1MHz tick
 #define PWM_ARR             999U    // 1MHz / 1000 = 1kHz PWM
-#define PWM_CCR_HIGH        500U   // 50% duty (switch HIGH)
-#define PWM_CCR_MID         50U    // 5% duty (switch MID)
+#define PWM_CCR_HIGH        800U   // 80% duty (switch HIGH)
+#define PWM_CCR_MID         100U    // 10% duty (switch MID)
 #define PWM_CCR_OFF         0U      // 0% duty (switch OFF)
 
 // PWM frequency adjustment notes:
@@ -54,9 +54,10 @@
 //   40kHz:           PSC=0,  ARR=599  -> 600 duty steps, 25us period
 //   100Hz:           PSC=23, ARR=9999 -> 10000 duty steps, 10ms period
 //   Higher freq = less audible whine but shorter gate on-time.
-//   At 5% duty, on-time = period * 0.05. Ensure this exceeds
-//   gate RC time constant (typ. ~1us for small SOT23 pFETs).
-//   Scale CCR values proportionally when changing ARR.
+//   On-time = period * duty. Ensure it exceeds the gate RC time
+//   constant (typ. ~1us for small SOT23 pFETs).
+//   CCR is derived as duty% * (ARR+1); set duty via the generator's
+//   --pwm-duty-high / --pwm-duty-mid flags.
 
 // Strobe mode: a LOW->MID->LOW->MID gesture (switch off/on twice)
 // within STROBE_GESTURE_WINDOW_TICKS toggles a 12Hz/50% strobe on the
@@ -70,7 +71,7 @@
 #define STROBE_GESTURE_WINDOW_TICKS  30U    // 3.0s at 10Hz TIM3
 
 // Deep sleep configuration
-#define DEEP_SLEEP_TIMEOUT_TICKS  288000U  // 8.0h at 10Hz
+#define DEEP_SLEEP_TIMEOUT_TICKS  36000U  // 1.0h at 10Hz
 #define DEEP_SLEEP_BATTERY_MV     0  // disabled
 #define DEEP_SLEEP_VREFINT_THRESHOLD 0
 #define WAKE_PIN_NUM        2  // PA2
@@ -89,11 +90,11 @@
 #define INDICATOR_PWM_ARR       999U    // 1MHz / 1000 = 1kHz PWM
 #define INDICATOR_MAX_DUTY      999U    // peak brightness (ARR/1)
 #define INDICATOR_LUT_SIZE      60
-#define INDICATOR_PRESCALE      2U    // LUT advance every 2 ticks (12.0s cycle)
+#define INDICATOR_PRESCALE      1U    // LUT advance every 1 ticks (6.0s cycle)
 #define INDICATOR_WARNING_VREFINT_THRESHOLD 1404  // VREFINT > 1404 means VCC < 3500mV -> 2x breath
 #define INDICATOR_LOW_VREFINT_THRESHOLD     1489  // VREFINT > 1489 means VCC < 3300mV -> 4x breath
 
-// Gamma-corrected triangle wave LUT (0.1Hz, 12.0s period, prescale=2)
+// Gamma-corrected triangle wave LUT (3.0Hz, 6.0s period, prescale=1)
 static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {
        0,    1,    3,    7,   13,   21,   31,   44,   59,   76,
       96,  118,  143,  171,  201,  234,  270,  309,  350,  394,

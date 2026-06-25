@@ -101,29 +101,43 @@ def sort_into_channels(buffer, buffer_index, channels):
     """
     Sort ring buffer into per-channel vectors.
 
-    The buffer is written sequentially: ch[0], ch[1], ..., ch[N-1], ch[0], ...
-    buffer_index is where the next write would go.
+    The DMA writes channels in a fixed ascending-scan order starting at buffer
+    index 0: ch[0], ch[1], ..., ch[N-1], ch[0], ...  So channel i ALWAYS lives
+    at absolute buffer positions where (pos % n_ch) == i, regardless of where
+    the write cursor currently is. buffer_index is where the next DMA write will
+    go (a 10Hz ISR snapshot), and is generally NOT on a group boundary.
+
+    Earlier versions anchored the de-interleave directly to buffer_index without
+    aligning to a scan-group boundary; whenever buffer_index %% n_ch != 0 (almost
+    always) that rotated every channel into the wrong slot -- e.g. VREFINT
+    showing another channel's value or a full-scale reading. We instead align to
+    the channel phase fixed by the buffer (pos %% n_ch) and only walk groups that
+    are safely behind the cursor.
 
     Returns dict of {channel_num: [values]} with oldest first.
     """
     n_ch = len(channels)
     n_samples = len(buffer)
-
-    # Walk backwards from buffer_index to find complete scan groups
-    # Align to scan group boundary
-    # The most recent complete sample is at buffer_index - 1
-    # Find how many complete groups we have
-    n_complete_groups = n_samples // n_ch
-
     result = {ch: [] for ch in channels}
+    if n_ch == 0:
+        return result
 
-    # Start from the oldest complete group
-    start = (buffer_index - n_complete_groups * n_ch) % n_samples
+    # The cursor's group boundary: the start of the group DMA is currently
+    # writing. Anything at or after this (up to the cursor) is a partial/in-
+    # flight group, so the last *complete* group ends here.
+    cursor_group_start = (buffer_index - (buffer_index % n_ch)) % n_samples
 
-    for group in range(n_complete_groups):
+    # Number of whole groups that fit while leaving the in-flight group out.
+    n_groups = (n_samples // n_ch) - 1
+
+    # Oldest complete group, walking forward from there. Aligned to the fixed
+    # channel phase (each group begins at a multiple of n_ch within the buffer).
+    start = (cursor_group_start - n_groups * n_ch) % n_samples
+
+    for group in range(n_groups):
+        base = (start + group * n_ch) % n_samples
         for i, ch in enumerate(channels):
-            idx = (start + group * n_ch + i) % n_samples
-            result[ch].append(buffer[idx])
+            result[ch].append(buffer[(base + i) % n_samples])
 
     return result
 
