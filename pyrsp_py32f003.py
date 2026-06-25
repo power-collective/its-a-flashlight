@@ -460,8 +460,21 @@ class PY32F003:
     # Initialization
     # ========================================================================
 
+    # Process-wide singleton guard. Only one *live* (unclosed) instance may
+    # exist at a time: _quick_connect monkeypatches RSP.fetchOK/readpkt at the
+    # class level and saves the originals per-instance, so two overlapping
+    # instances would clobber each other's save/restore and corrupt the patch
+    # state. The lock makes the check-and-set atomic across threads. Closing an
+    # instance releases the guard, so sequential `with PY32F003() as mcu:`
+    # blocks are fine -- only concurrent ones are rejected.
+    _live_instance = None
+    _live_lock = threading.Lock()
+
     def __init__(self, device=None, verbose=False):
         """Initialize connection to PY32F003/F030 MCU via Black Magic Probe or TCP GDB
+
+        Only one live (unclosed) instance is permitted per process; constructing
+        a second one while the first is still open raises RuntimeError.
 
         Args:
             device: Device path, glob pattern, TCP address, or None for auto-detect
@@ -470,14 +483,35 @@ class PY32F003:
                      - TCP: 'localhost:2331', '192.168.1.100:3333'
             verbose: Enable verbose output from pyrsp
         """
+        # Claim the singleton slot before touching the probe or the global RSP
+        # patches. Mark closed up-front so a failure here leaves a coherent,
+        # already-"closed" object that releases nothing it never held.
+        self._closed = True
+        with PY32F003._live_lock:
+            live = PY32F003._live_instance
+            if live is not None and not live._closed:
+                raise RuntimeError(
+                    "A PY32F003 connection is already open in this process; "
+                    "close it before opening another (concurrent instances "
+                    "would corrupt the shared RSP monkeypatch state).")
+            PY32F003._live_instance = self
+
         self.verbose = verbose
-        self.device = self._detect_device(device)
 
         # Store original methods before patching (will be restored on close)
         self._original_fetchOK = None
         self._original_readpkt = None
 
-        self.rsp = self._quick_connect()
+        try:
+            self.device = self._detect_device(device)
+            self.rsp = self._quick_connect()
+        except BaseException:
+            # Connection failed: release the slot so a retry can construct.
+            with PY32F003._live_lock:
+                if PY32F003._live_instance is self:
+                    PY32F003._live_instance = None
+            raise
+
         self._closed = False
 
         # Register this connection for automatic cleanup on interpreter exit
@@ -805,6 +839,13 @@ class PY32F003:
             RSP.fetchOK = self._original_fetchOK
         if self._original_readpkt is not None:
             RSP.readpkt = self._original_readpkt
+
+        # Release the process-wide singleton slot so a new instance can be
+        # constructed. Guard against clobbering a slot another instance already
+        # reclaimed.
+        with PY32F003._live_lock:
+            if PY32F003._live_instance is self:
+                PY32F003._live_instance = None
 
     # ========================================================================
     # Memory Access
