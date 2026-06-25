@@ -2229,26 +2229,31 @@ class PY32F003:
     # Dynamic Pin Access
     # ========================================================================
 
+    # Pin names this class resolves dynamically: PA0-PA15, PB0-PB15, PF0-PF3.
+    _PIN_RE = re.compile(r"^P([ABF])(\d+)$")
+
     def __getattr__(self, name):
-        """Dynamically create Pin objects for GPIO access
+        """Resolve a GPIO pin name (e.g. PA0, PB5, PF2) to a Pin object.
 
-        This allows elegant syntax like:
-            mcu.PA0.high()
-            mcu.PB5.toggle()
-            value = mcu.PA7.read()
-
-        Supports: PA0-PA15, PB0-PB15, PF0-PF3
+        __getattr__ is only consulted for names normal lookup did not find, so
+        this must not interfere with regular/internal attribute access. We
+        explicitly bail on dunder and private (_-prefixed) names first: that way
+        a lookup for an internal attribute that does not exist yet -- e.g.
+        self.rsp before __init__ has set it -- raises a clean AttributeError for
+        the real name instead of being routed through the pin matcher (which
+        could not match it anyway). Enables: mcu.PA0.high(), mcu.PB5.toggle().
         """
-        # Match pattern like PA0, PB5, PF2
-        match = re.match(r"^P([ABF])(\d+)$", name)
+        if name.startswith("_"):
+            raise AttributeError(
+                f"'{type(self).__name__}' object has no attribute '{name}'")
+
+        match = self._PIN_RE.match(name)
         if match:
             port, pin_str = match.groups()
             pin = int(pin_str)
-
-            # Validate pin number
             if port in ("A", "B") and 0 <= pin <= 15:
                 return Pin(self, port, pin)
-            elif port == "F" and 0 <= pin <= 3:
+            if port == "F" and 0 <= pin <= 3:
                 return Pin(self, port, pin)
 
         # Not a pin - raise normal AttributeError
