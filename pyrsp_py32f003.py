@@ -7,6 +7,7 @@ This class eliminates ~800+ lines of redundant code across multiple scripts.
 """
 
 import time
+import threading
 import glob as _glob
 import re
 import atexit
@@ -738,35 +739,83 @@ class PY32F003:
 
         self._closed = True
 
+        # Cleanup is best-effort and hard-bounded in wall-clock time. Once the
+        # firmware is running (e.g. after --init-clocks reconfigures clocks /
+        # the rail browns out), the target stops answering the probe. pyrsp's
+        # read_ack has an UNBOUNDED first loop -- `while not res: res =
+        # port.read()` -- with no retry decrement and no timeout escape, so on a
+        # dead target (port.read() keeps returning b'') it spins forever.
+        # Shrinking the serial timeout or retry count cannot help: the loop
+        # never checks either. The only reliable way to abort a stuck blocking
+        # read is to close the serial port from another thread, which makes the
+        # in-flight read() raise. So we run each cleanup op under a watchdog
+        # that force-closes the underlying pyserial object if the op overruns.
+        PER_OP_TIMEOUT = 0.5  # seconds per cleanup op
 
-        try:
+        def _run_bounded(label, fn):
+            """Run fn() in a daemon thread; if it overruns PER_OP_TIMEOUT,
+            force-close the serial port to unblock any stuck read() and give up
+            on this op. Returns True if fn completed within the budget."""
+            done = threading.Event()
+            err = {}
+
+            def _worker():
+                try:
+                    fn()
+                except Exception as e:  # noqa: BLE001 - best-effort cleanup
+                    err['e'] = e
+                finally:
+                    done.set()
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            if not done.wait(PER_OP_TIMEOUT):
+                # Stuck (almost certainly in read_ack's unbounded loop). Close
+                # the real serial port to break the blocking read(); the worker
+                # thread will then raise and exit on its own.
+                if self.verbose:
+                    print(f"Warning: {label} timed out; aborting (target unresponsive)")
+                try:
+                    self.rsp.port.port.close()
+                except Exception:
+                    pass
+                return False
+            if 'e' in err:
+                if self.verbose:
+                    print(f"Warning: {label}: {err['e']}")
+                return False
+            return True
+
+        def _clear_dbg_stop():
             # Clear DBG_STOP bit in DBGMCU_CR to prevent persistent halt state
-            # This ensures the device can run normally after reset
+            # so the device can run normally after reset.
             dbgmcu_cr = self.read_u32(self.DBGMCU_CR)
             if dbgmcu_cr & (1 << 1):  # DBG_STOP bit set
                 dbgmcu_cr &= ~(1 << 1)  # Clear DBG_STOP
                 self.write_u32(self.DBGMCU_CR, dbgmcu_cr)
                 if self.verbose:
                     print("Cleared DBG_STOP bit")
-        except Exception as e:
-            if self.verbose:
-                print(f"Warning: Could not clear DBG_STOP: {e}")
 
-        try:
-            # Try to resume CPU before disconnecting
-            # This prevents leaving the device in a halted state
+        def _resume():
             if self.verbose:
                 print("Resuming CPU before disconnect...")
             self.resume()
             time.sleep(0.05)  # Brief delay to ensure resume takes effect
-        except Exception as e:
-            if self.verbose:
-                print(f"Warning: Could not resume CPU: {e}")
 
+        # If the DBG_STOP op times out it has already force-closed the port, so
+        # skip the resume rather than spinning the watchdog a second time.
+        if _run_bounded("clear DBG_STOP", _clear_dbg_stop):
+            _run_bounded("resume CPU", _resume)
+
+        # Close the underlying serial port DIRECTLY. Do NOT call
+        # self.rsp.port.close(self.rsp): pyrsp's BlackMagic.close() first does
+        # rsp.fetchOK(b'D') (a detach handshake) which re-enters read_ack's
+        # unbounded `while not res: port.read()` loop and hangs the main thread
+        # forever on an unresponsive target -- exactly the hang we are fixing.
+        # We only need the OS to drop the port; the probe detaches on its own.
         try:
-            # Close serial port
-            self.rsp.port.close(self.rsp)
-        except:
+            self.rsp.port.port.close()
+        except Exception:
             pass
 
         # Restore original RSP methods if we patched them
@@ -880,8 +929,7 @@ class PY32F003:
         """
         Resume CPU execution
         """
-        self.rsp.cont()
-        self._closed = True
+        self.rsp.send(b'c')
 
     def read_pc(self):
         """
@@ -1035,7 +1083,7 @@ class PY32F003:
         """
         self.write_u32(self.AIRCR, self.AIRCR_VECTKEY | self.AIRCR_SYSRESETREQ)
 
-    def inject_and_run_shellcode(self, shellcode, ram_address=0x20000A00, do_resume=False):
+    def inject_and_run_shellcode(self, shellcode, ram_address=0x20000A00):
         """
         Inject shellcode into RAM and execute by setting PC
 
@@ -1045,7 +1093,7 @@ class PY32F003:
         3. Writes shellcode to RAM
         4. Verifies the write
         5. Sets PC to the shellcode entry point (with Thumb bit set)
-        6. Optional: Resumes execution
+        6. Resumes execution
 
         Args:
             shellcode: Binary shellcode to inject (bytes)
@@ -1078,15 +1126,9 @@ class PY32F003:
         print("    ✓ CPU halted")
         print()
 
-        # Write shellcode in 256-byte chunks to avoid filling the
-        # GDB remote serial protocol buffer and timing out.
-        chunk_size = 256
-        print(f"[3] Writing {len(shellcode)} bytes to 0x{ram_address:08X} ({chunk_size}B chunks)...")
-        for offset in range(0, len(shellcode), chunk_size):
-            chunk = shellcode[offset:offset + chunk_size]
-            addr = ram_address + offset
-            hex_data = chunk.hex().encode('ascii')
-            self.rsp.fetchOK(b'M%x,%x:%s' % (addr, len(chunk), hex_data))
+        # Write shellcode
+        print(f"[3] Writing {len(shellcode)} bytes to 0x{ram_address:08X}...")
+        self.rsp.store(shellcode, ram_address)
 
         # Verify
         verify = self.dump_memory(ram_address, len(shellcode))
@@ -1122,15 +1164,15 @@ class PY32F003:
         print()
 
         # Resume
-        if do_resume:
-            print("[5] Resuming CPU...")
-            self.resume()
-            print("    ✓ Shellcode is now executing!")
-            print()
-            print("="*70)
-            print("✓ Execution Started")
-            print("="*70)
-            print()
+        print("[5] Resuming CPU...")
+        self.resume()
+        print("    ✓ Shellcode is now executing!")
+        print()
+
+        print("="*70)
+        print("✓ Execution Started")
+        print("="*70)
+        print()
 
     # ========================================================================
     # GPIO Operations
@@ -1449,6 +1491,45 @@ class PY32F003:
         iopenr |= (1 << 0) | (1 << 1) | (1 << 5)  # GPIOA, GPIOB, GPIOF
         self.write_u32(self.RCC_IOPENR, iopenr)
 
+    def disable_chargers_bd0053(self):
+        """
+        Disable the two LiPo chargers on a BD0053_v05 board.
+
+        BD0053 runs the MCU straight off the LiPo (no regulator), so charger
+        inrush can brown out VDD mid-flash -- showing up as "SWD access
+        resulted in fault, retrying" during scan and a vFlashWrite that dies
+        right after the first erase. Each charger has a Current-program pin
+        that, driven high, cuts the charge current (overriding its external
+        ~2.4k pull-down):
+            U4 charger -> PF1
+            U1 charger -> PB4
+        Driving these high is BD0053-specific; do not call it for other boards.
+
+        The core must be halted (we're attached via the probe). We set each pin
+        to push-pull output and drive it high via BSRR.
+        """
+        # Make sure GPIOB/GPIOF clocks are on so the writes stick.
+        iopenr = self.read_u32(self.RCC_IOPENR)
+        iopenr |= (1 << 1) | (1 << 5)  # GPIOBEN, GPIOFEN
+        self.write_u32(self.RCC_IOPENR, iopenr)
+
+        # PB4: push-pull output, drive high.
+        moder = self.read_u32(self.GPIOB_MODER)
+        moder &= ~(0b11 << (4 * 2))   # clear MODER4
+        moder |= (0b01 << (4 * 2))    # 01 = general-purpose output
+        self.write_u32(self.GPIOB_MODER, moder)
+        self.write_u32(self.GPIOB_BASE + self.BSRR_OFFSET, 1 << 4)  # set PB4
+
+        # PF1: push-pull output, drive high.
+        moder = self.read_u32(self.GPIOF_MODER)
+        moder &= ~(0b11 << (1 * 2))   # clear MODER1
+        moder |= (0b01 << (1 * 2))    # 01 = general-purpose output
+        self.write_u32(self.GPIOF_MODER, moder)
+        self.write_u32(self.GPIOF_BASE + self.BSRR_OFFSET, 1 << 1)  # set PF1
+
+        if self.verbose:
+            print("Disabled BD0053 chargers (PB4=1 [U1], PF1=1 [U4])")
+
     def enable_adc_clock(self):
         """
         Enable ADC peripheral clock
@@ -1535,7 +1616,7 @@ class PY32F003:
             # Bit 11: DBG_WWDG_STOP - Freeze WWDG during halt
             # Bit 10: DBG_RTC_STOP - Freeze RTC during halt
             # Bit 1: DBG_TIM3_STOP - Freeze TIM3 during halt
-            apbfz1_new = apbfz1 | (1 << 12) | (1 << 11) | (1 << 10) | (1 << 1)
+            apbfz1_new = 1<<12#apbfz1 | (1 << 12) | (1 << 11) | (1 << 10) | (1 << 1)
             self.write_u32(self.DBGMCU_APBFZ1, apbfz1_new)
 
             # Step 4: Configure APBFZ2 (APB2 peripherals)
@@ -1543,7 +1624,7 @@ class PY32F003:
             # Bit 17: DBG_TIM16_STOP - Freeze TIM16 during halt
             # Bit 15: DBG_TIM14_STOP - Freeze TIM14 during halt
             # Bit 11: DBG_TIM1_STOP - Freeze TIM1 during halt
-            apbfz2_new = apbfz2 | (1 << 18) | (1 << 17) | (1 << 15) | (1 << 11)
+            apbfz2_new = 1<<15|1<<11 #apbfz2 | (1 << 18) | (1 << 17) | (1 << 15) | (1 << 11)
             self.write_u32(self.DBGMCU_APBFZ2, apbfz2_new)
 
             # Step 5: Verify
