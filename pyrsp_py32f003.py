@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""pyrsp_py32f003 - Interactive debugger class for PY32F003/F030 MCUs
-Consolidates common operations for GPIO, Flash, and debugging via Black Magic Probe
+"""pyrsp_py32f003 - Interactive debugger class for PY32F003/F030 MCUs.
 
-This class eliminates ~800+ lines of redundant code across multiple scripts.
+Consolidates common operations for GPIO, Flash, and debugging via Black Magic Probe.
 """
 
 import time
