@@ -110,6 +110,17 @@ volatile uint8_t indicator_lut_prescale = INDICATOR_PRESCALE; // ticks per LUT a
 volatile uint8_t indicator_lut_counter = 0;   // prescaler countdown
 #endif
 
+// Strobe mode state (readable via SWD)
+#if STROBE_MODE
+// Gesture recognizer for LOW->MID->LOW->MID ("off/on twice"). gesture_step
+// counts matched transitions (0..4); gesture_ticks is the countdown of the
+// 3-second window. strobe_active is the latched mode toggled by a full gesture.
+volatile uint8_t strobe_active = 0;       // 1 = 12Hz strobe running on range output
+volatile uint8_t gesture_step = 0;        // transitions matched so far (0..4)
+volatile uint8_t gesture_ticks = 0;       // window countdown (TIM3 ticks remaining)
+volatile uint8_t gesture_prev_state = 0;  // adc_range_state from the previous tick
+#endif
+
 // RAM vector table - must be aligned to 256 bytes for 48-entry vector table
 __attribute__((section(".bss"), aligned(256))) uint32_t ram_vector_table[48];
 
@@ -355,6 +366,98 @@ static void __attribute__((noinline)) indicator_solid_on_gpio(void) {
 #endif /* HAS_INDICATOR */
 
 // =============================================================================
+// Strobe Mode (12Hz / 50% on the range-output channel, TIM1 CH2 / PB3)
+// =============================================================================
+// Triggered by a LOW->MID->LOW->MID switch gesture. Strobe is generated in
+// hardware by retuning TIM1's timebase from 1kHz to 12Hz; the range output's
+// CCR2 is parked at 50% duty so the channel produces a clean 12Hz square wave.
+// TIM1 CH4 (the breathing indicator) shares this timebase, so its duty is
+// rescaled to the new ARR to preserve apparent brightness while strobing.
+
+#if STROBE_MODE && PWM_MODE
+
+// Rescale a 0..PWM_ARR duty value to the strobe timebase (0..STROBE_ARR), so
+// the indicator keeps the same brightness fraction when TIM1's ARR changes.
+// Cortex-M0+ has no hardware divide and this is a -nostdlib build (no
+// __aeabi_uidiv), so the exact ratio (STROBE_ARR+1)/(PWM_ARR+1) = 833/1000 is
+// done as a multiply + shift: 853/1024 = 0.8330, matching 0.833 to <0.1%
+// (max 1 CCR-unit error across 0..999). Update the 853 constant if the ARR
+// values change.
+static inline uint16_t strobe_scale_indicator(uint16_t duty_1khz) {
+    return (uint16_t)(((uint32_t)duty_1khz * 853U) >> 10);
+}
+
+// Enter (on=1) or leave (on=0) strobe mode by retuning TIM1's timebase.
+// Preload (ARPE/OCxPE) is already enabled, so we write PSC/ARR/CCRx then force
+// an update event (EGR=UG) to load the shadow registers atomically at the next
+// cycle boundary. On exit, CCR2 is parked OFF; the TIM3 ISR reloads it from the
+// live range state on its next tick. CH4 (indicator) keeps the same brightness
+// fraction across the ARR change.
+static void __attribute__((noinline)) strobe_set(int on) {
+    uint16_t lut = indicator_lut[indicator_lut_index];
+    TIM1->PSC = on ? STROBE_PSC : PWM_PSC;
+    TIM1->ARR = on ? STROBE_ARR : PWM_ARR;
+    TIM1->CCR2 = on ? STROBE_CCR : PWM_CCR_OFF;
+#if HAS_INDICATOR && INDICATOR_TIM1_CHANNEL == 4
+    TIM1->CCR4 = on ? strobe_scale_indicator(lut) : lut;
+#endif
+    TIM1->EGR = TIM_EGR_UG;
+    strobe_active = (uint8_t)(on ? 1 : 0);
+}
+
+// Feed one tick of range state into the gesture recognizer. Returns 1 when a
+// full LOW->MID->LOW->MID sequence completes within the time window (the caller
+// then toggles strobe). The window is armed on the first LOW->MID edge and
+// expires after STROBE_GESTURE_WINDOW_TICKS, resetting the matcher.
+static inline int gesture_feed(uint8_t range_state) {
+    // Tick down the active window; a timeout aborts a partial gesture.
+    if (gesture_step > 0) {
+        if (gesture_ticks == 0) {
+            gesture_step = 0;
+        } else {
+            gesture_ticks--;
+        }
+    }
+
+    // Only act on transitions between distinct states, and only care about the
+    // LOW(1) and MID(2) states that make up the gesture. HIGH or out-of-range
+    // readings that differ from LOW/MID abort any partial match.
+    uint8_t prev = gesture_prev_state;
+    gesture_prev_state = range_state;
+    if (range_state == prev)
+        return 0;
+
+    // Expected alternation: L,M,L,M -> step 1,2,3,4.
+    uint8_t want_mid = (gesture_step & 1U);  // even step -> expect MID next
+    if (!want_mid && range_state == 1) {        // expect LOW
+        if (gesture_step == 0)
+            gesture_ticks = STROBE_GESTURE_WINDOW_TICKS;  // arm window
+        gesture_step++;
+    } else if (want_mid && range_state == 2) {  // expect MID
+        gesture_step++;
+        if (gesture_step >= 4) {                 // L->M->L->M complete
+            gesture_step = 0;
+            return 1;
+        }
+    } else if (range_state == 1 || range_state == 2) {
+        // A LOW/MID transition that breaks the pattern: restart, treating a
+        // leading LOW as the new step 1 so a fresh gesture isn't dropped.
+        if (range_state == 1) {
+            gesture_step = 1;
+            gesture_ticks = STROBE_GESTURE_WINDOW_TICKS;
+        } else {
+            gesture_step = 0;
+        }
+    } else {
+        // HIGH or none: abort partial gesture.
+        gesture_step = 0;
+    }
+    return 0;
+}
+
+#endif /* STROBE_MODE && PWM_MODE */
+
+// =============================================================================
 // GPIO Output Helpers
 // =============================================================================
 
@@ -419,14 +522,29 @@ void TIM3_IRQHandler(void) {
 
     adc_range_state = in_high ? 3 : (in_mid ? 2 : (in_low ? 1 : 0));
 
+#if STROBE_MODE && PWM_MODE
+    // Off/on-twice gesture (LOW->MID->LOW->MID within the window) toggles strobe.
+    if (gesture_feed(adc_range_state)) {
+        strobe_set(!strobe_active);
+    }
+#endif
+
 #if PWM_MODE
-    // PWM mode: update TIM1 CH2 duty cycle based on switch position
-    if (in_high) {
-        TIM1->CCR2 = PWM_CCR_HIGH;
-    } else if (in_mid) {
-        TIM1->CCR2 = PWM_CCR_MID;
-    } else {
-        TIM1->CCR2 = PWM_CCR_OFF;
+    // PWM mode: update TIM1 CH2 duty cycle based on switch position.
+    // While strobing, TIM1 is retuned to 12Hz and CCR2 is held at the strobe
+    // duty by strobe_enter(); leave it alone so normal range output stays
+    // suspended until the gesture toggles strobe back off.
+#if STROBE_MODE
+    if (!strobe_active)
+#endif
+    {
+        if (in_high) {
+            TIM1->CCR2 = PWM_CCR_HIGH;
+        } else if (in_mid) {
+            TIM1->CCR2 = PWM_CCR_MID;
+        } else {
+            TIM1->CCR2 = PWM_CCR_OFF;
+        }
     }
 #else
     // GPIO bang mode: set/clear output pins directly
@@ -522,7 +640,14 @@ void TIM3_IRQHandler(void) {
 #endif /* battery-rate breathing */
 
     // Advance the gamma triangle LUT at the (battery-adjusted) prescaler rate.
-    indicator_set_duty(indicator_lut[indicator_lut_index]);
+    // While strobing, TIM1's ARR is the 12Hz value, so the raw LUT (0..PWM_ARR)
+    // must be rescaled to keep the same brightness fraction.
+#if STROBE_MODE && PWM_MODE && INDICATOR_TIM1_CHANNEL == 4
+    if (strobe_active)
+        indicator_set_duty(strobe_scale_indicator(indicator_lut[indicator_lut_index]));
+    else
+#endif
+        indicator_set_duty(indicator_lut[indicator_lut_index]);
     if (++indicator_lut_counter >= indicator_lut_prescale) {
         indicator_lut_counter = 0;
         if (++indicator_lut_index >= INDICATOR_LUT_SIZE)
@@ -771,6 +896,15 @@ static void __attribute__((noinline)) post_wake_resume(void) {
 #if DEEP_SLEEP_BATTERY_MV > 0
     vrefint_low_count = 0;
 #endif
+#if STROBE_MODE
+    // tim1_pwm_init() above brought TIM1 back at 1kHz, so any strobe that was
+    // active before sleep is gone with it. Clear the latch and gesture matcher
+    // so the ISR resumes normal range output and a fresh gesture can re-arm.
+    strobe_active = 0;
+    gesture_step = 0;
+    gesture_ticks = 0;
+    gesture_prev_state = 0;
+#endif
 }
 
 #endif /* DEEP_SLEEP_TIMEOUT_TICKS > 0 || DEEP_SLEEP_BATTERY_MV > 0 */
@@ -815,6 +949,12 @@ __attribute__((noreturn)) void shellcode_main(void) {
     indicator_lut_index = 0;
     indicator_lut_prescale = INDICATOR_PRESCALE;
     indicator_lut_counter = 0;
+#endif
+#if STROBE_MODE
+    strobe_active = 0;
+    gesture_step = 0;
+    gesture_ticks = 0;
+    gesture_prev_state = 0;
 #endif
     for (int i = 0; i < ADC_BUFFER_SIZE; i++)
         adc_buffer[i] = 0;

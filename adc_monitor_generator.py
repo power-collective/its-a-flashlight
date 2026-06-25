@@ -294,6 +294,17 @@ def generate_config_header(channels: List[int],
             "//   gate RC time constant (typ. ~1us for small SOT23 pFETs).",
             "//   Scale CCR values proportionally when changing ARR.",
             "",
+            "// Strobe mode: a LOW->MID->LOW->MID gesture (switch off/on twice)",
+            "// within STROBE_GESTURE_WINDOW_TICKS toggles a 12Hz/50% strobe on the",
+            "// range-output channel (TIM1 CH2/PB3). While strobing, TIM1 is retuned",
+            "// from 1kHz to 12Hz and normal range output is suspended; the same",
+            "// gesture toggles it back off. f = 24MHz/(STROBE_PSC+1)/(STROBE_ARR+1).",
+            f"#define STROBE_MODE                  1",
+            f"#define STROBE_PSC                   2399U  // 24MHz / 2400 = 10kHz tick",
+            f"#define STROBE_ARR                   832U   // 10kHz / 833 = 12.005Hz",
+            f"#define STROBE_CCR                   416U   // 50% duty ((ARR+1)/2)",
+            f"#define STROBE_GESTURE_WINDOW_TICKS  30U    // 3.0s at 10Hz TIM3",
+            "",
         ]
     else:
         lines.append("")
@@ -413,7 +424,11 @@ def generate_linker_script(ram_address: int = 0x20000A00) -> str:
 
 MEMORY
 {{
-    RAM (rwx) : ORIGIN = 0x{ram_address:08X}, LENGTH = 3K
+    /* Image (text+data+bss) lives here; the stack grows down from 0x20002000.
+       3.5K ends at 0x20001800, leaving ~2K of stack headroom for this
+       ISR + main-loop firmware (no deep recursion). Bumped from 3K to fit
+       strobe mode. */
+    RAM (rwx) : ORIGIN = 0x{ram_address:08X}, LENGTH = 3584
 }}
 
 SECTIONS
