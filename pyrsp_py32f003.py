@@ -866,7 +866,7 @@ class PY32F003:
         time.sleep(0.05)
         try:
             self.rsp.readpkt(timeout=0.5)
-        except:
+        except Exception:
             pass
 
     def resume(self):
@@ -1006,7 +1006,7 @@ class PY32F003:
         time.sleep(0.05)
         try:
             self.rsp.readpkt(timeout=0.3)
-        except:
+        except Exception:
             pass
 
         if halt_immediately:
@@ -1362,7 +1362,7 @@ class PY32F003:
         """
         try:
             self.write_u32(self.IWDG_KR, 0xAAAA)
-        except:
+        except Exception:
             pass
 
     def extend_watchdog(self):
@@ -2269,7 +2269,7 @@ def _cleanup_all_connections():
         try:
             if not mcu._closed:
                 mcu.close()
-        except:
+        except Exception:
             pass  # Silently ignore errors during shutdown
 
 
