@@ -21,7 +21,7 @@ Then in the REPL:
     >>> voltage = mcu.adc_read_voltage(0)
 """
 
-import pyrsp_py32f003
+from py32tools import pyrsp_py32f003
 
 print("="*60)
 print("PY32F003 Interactive REPL")

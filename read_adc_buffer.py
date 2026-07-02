@@ -15,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pyrsp_py32f003 import PY32F003
+from py32tools.pyrsp_py32f003 import PY32F003
 
 # Default scan channels in ascending order (must match what was compiled)
 DEFAULT_CHANNELS = [2, 8, 9, 12]

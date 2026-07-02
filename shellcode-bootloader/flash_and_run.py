@@ -18,14 +18,12 @@ Flash layout:
 import argparse
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
-# Add parent directory for pyrsp import. Imported lazily inside main() so that
-# image-building modes (--dump-image) work without the pyrsp device library.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# py32tools is imported lazily inside main() so that image-building modes
+# (--dump-image) work without the pyrsp device library installed.
 
 # Flash constants
 FLASH_BASE = 0x08000000
@@ -361,7 +359,7 @@ def vflash_write(mcu, image: bytes, verify: bool = False):
         # Read back in blocks via raw 'm addr,len' and RLE-decode the hex reply.
         # (mcu.read_u32 / rsp.dump don't RLE-decode 'm' replies, so they
         # mis-parse any run of repeated bytes; flash is full of them.)
-        from pyrsp_py32f003 import gdb_rle_decode
+        from py32tools.pyrsp_py32f003 import gdb_rle_decode
         read_block = 256
         actual = bytearray()
         addr = FLASH_BASE
@@ -494,7 +492,7 @@ Examples:
         print(f"Saved to {args.dump_image}")
         return 0
 
-    from pyrsp_py32f003 import PY32F003
+    from py32tools.pyrsp_py32f003 import PY32F003
     try:
         with PY32F003(verbose=True, device=args.device) as mcu:
             if args.reset_first:

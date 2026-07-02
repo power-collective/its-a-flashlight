@@ -21,7 +21,7 @@ Usage:
 
     shellcode = generate_adc_monitor_shellcode()
 
-    from pyrsp_py32f003 import PY32F003
+    from py32tools.pyrsp_py32f003 import PY32F003
     with PY32F003() as mcu:
         inject_and_run(mcu, shellcode)
 """
@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 # Import PY32F003 class for hardware constants and utilities
-from pyrsp_py32f003 import PY32F003
+from py32tools.pyrsp_py32f003 import PY32F003
 
 # =============================================================================
 # Hardware Definitions

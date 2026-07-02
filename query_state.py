@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pyrsp_py32f003 import PY32F003
+from py32tools.pyrsp_py32f003 import PY32F003
 
 
 def get_symbols(elf_path):

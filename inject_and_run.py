@@ -3,7 +3,7 @@
 
 import argparse
 from pathlib import Path
-from pyrsp_py32f003 import PY32F003
+from py32tools.pyrsp_py32f003 import PY32F003
 
 def main():
     parser = argparse.ArgumentParser(
