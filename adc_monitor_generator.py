@@ -158,6 +158,11 @@ def generate_indicator_lut(arr: int, num_entries: int, brightness_divisor: int =
 # TIM1 channel / AF mapping for indicator-capable pins on PY32F030.
 # These are the same two pins used for the PWM range output, so the indicator
 # must take whichever channel the range output does not (range output is CH2).
+# EXTICR port-selector values (2-bit field: 0=A, 1=B, 2=F).
+# NB: distinct from the IOPENR clock-enable bit, which is ord(port)-ord('A')
+# (A=0, B=1, F=5).
+EXTICR_PORT_SEL = {'A': 0, 'B': 1, 'F': 2}
+
 INDICATOR_PIN_MAP = {
     ('B', 3):  {'channel': 2, 'af': 1},   # PB3 = TIM1_CH2, AF1
     ('A', 11): {'channel': 4, 'af': 2},   # PA11 = TIM1_CH4, AF2
@@ -334,7 +339,7 @@ def generate_config_header(channels: List[int],
                if vrefint_threshold else ""),
         f"#define WAKE_PIN_NUM        {wake_pin}  // P{wake_port}{wake_pin}",
         f"#define WAKE_PIN_GPIO_BASE  GPIO{wake_port}_BASE  // Port {wake_port}",
-        f"#define WAKE_PIN_PORT_NUM   {ord(wake_port) - ord('A')}  // 0=A, 1=B, 5=F",
+        f"#define WAKE_PIN_PORT_NUM   {EXTICR_PORT_SEL[wake_port]}  // EXTICR port selector: 0=A, 1=B, 2=F",
         "",
     ]
 

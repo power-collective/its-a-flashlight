@@ -76,7 +76,7 @@
 #define DEEP_SLEEP_VREFINT_THRESHOLD 0
 #define WAKE_PIN_NUM        2  // PA2
 #define WAKE_PIN_GPIO_BASE  GPIOA_BASE  // Port A
-#define WAKE_PIN_PORT_NUM   0  // 0=A, 1=B, 5=F
+#define WAKE_PIN_PORT_NUM   0  // EXTICR port selector: 0=A, 1=B, 2=F
 
 // Indicator LED configuration
 #define HAS_INDICATOR       1
