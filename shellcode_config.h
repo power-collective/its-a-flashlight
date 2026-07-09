@@ -78,6 +78,17 @@
 #define WAKE_PIN_GPIO_BASE  GPIOA_BASE  // Port A
 #define WAKE_PIN_PORT_NUM   0  // EXTICR port selector: 0=A, 1=B, 2=F
 
+// Charger ~CHG wake pins (falling-edge EXTI, wake on bus power attach)
+#define HAS_CHG_WAKE          1
+#define CHG_WAKE_A_PIN_NUM    0  // PF0
+#define CHG_WAKE_A_GPIO_BASE  GPIOF_BASE
+#define CHG_WAKE_A_EXTICR_VAL 2
+#define CHG_WAKE_A_CLOCK_BIT  5
+#define CHG_WAKE_B_PIN_NUM    5  // PB5
+#define CHG_WAKE_B_GPIO_BASE  GPIOB_BASE
+#define CHG_WAKE_B_EXTICR_VAL 1
+#define CHG_WAKE_B_CLOCK_BIT  1
+
 // Indicator LED configuration
 #define HAS_INDICATOR       1
 #define INDICATOR_PIN_NUM       11  // PA11
@@ -96,7 +107,7 @@
 #define INDICATOR_SKIP_WARNING  4U  // LUT idx/tick at warning (4x rate)
 #define INDICATOR_SKIP_LOW      8U  // LUT idx/tick at low battery (8x rate)
 
-// Gamma-corrected triangle wave LUT (3.0Hz, 6.0s period, prescale=1)
+// Gamma-corrected triangle wave LUT (0.167Hz, 6.0s period, prescale=1)
 static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {
        0,    1,    3,    7,   13,   21,   31,   44,   59,   76,
       96,  118,  143,  171,  201,  234,  270,  309,  350,  394,

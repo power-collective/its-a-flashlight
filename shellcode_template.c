@@ -742,23 +742,72 @@ static inline void timer_init_100ms(void) {
 //   pins 4-15 -> EXTI4_15_IRQn (7)
 #define WAKE_EXTI_BIT       (1U << WAKE_PIN_NUM)
 
-#if WAKE_PIN_NUM <= 1
-#define WAKE_EXTI_IRQn      EXTI0_1_IRQn
-#elif WAKE_PIN_NUM <= 3
-#define WAKE_EXTI_IRQn      EXTI2_3_IRQn
-#else
-#define WAKE_EXTI_IRQn      EXTI4_15_IRQn
-#endif
+// Pin number -> EXTI IRQ line group (constant-folds for constant pins)
+#define EXTI_IRQN_FOR_PIN(n) \
+    ((n) <= 1 ? EXTI0_1_IRQn : (n) <= 3 ? EXTI2_3_IRQn : EXTI4_15_IRQn)
 
-// EXTICR register index (0 for pins 0-3, 1 for 4-7, 2 for 8-11)
-// Field position within register: each pin uses 8 bits, 2-bit port selector
-#define WAKE_EXTICR_IDX     (WAKE_PIN_NUM / 4)
-#define WAKE_EXTICR_SHIFT   ((WAKE_PIN_NUM % 4) * 8)
-#define WAKE_EXTICR_MASK    (0x3U << WAKE_EXTICR_SHIFT)
+// EXTICR field layout: register index pin/4; each pin uses 8 bits within the
+// register, of which the low 2 are the port selector (0=A, 1=B, 2=F).
+#define EXTICR_IDX(pin)     ((pin) / 4)
+#define EXTICR_SHIFT(pin)   (((pin) % 4) * 8)
+#define EXTICR_MASK(pin)    (0x3U << EXTICR_SHIFT(pin))
+
+#define WAKE_EXTI_IRQn      EXTI_IRQN_FOR_PIN(WAKE_PIN_NUM)
+#define WAKE_EXTICR_IDX     EXTICR_IDX(WAKE_PIN_NUM)
+#define WAKE_EXTICR_SHIFT   EXTICR_SHIFT(WAKE_PIN_NUM)
+#define WAKE_EXTICR_MASK    EXTICR_MASK(WAKE_PIN_NUM)
 
 // Minimal EXTI ISR - just clears the pending bit to allow WFI to return
+#if HAS_CHG_WAKE
+// Charger ~CHG wake sources (open-drain outputs with external pull-ups,
+// pulled LOW while charging). Attaching bus power (programmer / USB) starts
+// a charge cycle, so a falling edge on either line wakes the board from stop.
+// The ~CHG dip can be brief (1-5s, sometimes less), which made it useless as
+// a polled VIN detect -- but EXTI edge detection is asynchronous hardware and
+// latches even sub-microsecond pulses.
+#define CHG_A_EXTI_BIT      (1U << CHG_WAKE_A_PIN_NUM)
+#define CHG_B_EXTI_BIT      (1U << CHG_WAKE_B_PIN_NUM)
+
+#define CHG_A_EXTI_IRQn     EXTI_IRQN_FOR_PIN(CHG_WAKE_A_PIN_NUM)
+#define CHG_B_EXTI_IRQn     EXTI_IRQN_FOR_PIN(CHG_WAKE_B_PIN_NUM)
+
+#define ALL_WAKE_EXTI_BITS  (WAKE_EXTI_BIT | CHG_A_EXTI_BIT | CHG_B_EXTI_BIT)
+#else
+#define ALL_WAKE_EXTI_BITS  WAKE_EXTI_BIT
+#endif /* HAS_CHG_WAKE */
+
 void Wake_EXTI_IRQHandler(void) __attribute__((interrupt, used));
-void Wake_EXTI_IRQHandler(void) { EXTI->PR = WAKE_EXTI_BIT; }
+void Wake_EXTI_IRQHandler(void) { EXTI->PR = ALL_WAKE_EXTI_BITS; }
+
+#if HAS_CHG_WAKE
+// Arm one ~CHG line: digital input (external pull-up holds it high), EXTI
+// falling edge, unmask. EXTICR port selector is 2 bits: 0=A, 1=B, 2=F.
+static void __attribute__((noinline)) chg_wake_arm(uint32_t gpio_base,
+                                                   uint32_t pin,
+                                                   uint32_t exticr_val,
+                                                   uint32_t clock_bit) {
+    RCC->IOPENR |= (1U << clock_bit);
+    delay_cycles(10);
+    GPIO_TypeDef *g = (GPIO_TypeDef *)gpio_base;
+    uint32_t moder = g->MODER;
+    moder &= ~(3U << (pin * 2));    // input mode
+    g->MODER = moder;
+    EXTI->EXTICR[EXTICR_IDX(pin)] =
+        (EXTI->EXTICR[EXTICR_IDX(pin)] & ~EXTICR_MASK(pin)) |
+        (exticr_val << EXTICR_SHIFT(pin));
+    EXTI->FTSR |= (1U << pin);      // ~CHG falls when charging starts
+    EXTI->RTSR &= ~(1U << pin);
+    EXTI->IMR |= (1U << pin);
+}
+
+static void __attribute__((noinline)) chg_wake_disarm(uint32_t gpio_base,
+                                                      uint32_t pin) {
+    EXTI->IMR &= ~(1U << pin);
+    EXTI->FTSR &= ~(1U << pin);
+    GPIO_TypeDef *g = (GPIO_TypeDef *)gpio_base;
+    g->MODER |= (3U << (pin * 2));  // back to analog for lowest power
+}
+#endif /* HAS_CHG_WAKE */
 
 static void __attribute__((noinline)) enter_deep_sleep(void) {
     // -- 1. Stop peripherals --
@@ -840,7 +889,20 @@ static void __attribute__((noinline)) enter_deep_sleep(void) {
 
     // Install EXTI handler in RAM vector table and enable in NVIC
     ram_vector_table[16 + WAKE_EXTI_IRQn] = (uint32_t)Wake_EXTI_IRQHandler;
+
+#if HAS_CHG_WAKE
+    // Arm charger ~CHG lines so attaching bus power wakes the board.
+    chg_wake_arm(CHG_WAKE_A_GPIO_BASE, CHG_WAKE_A_PIN_NUM,
+                 CHG_WAKE_A_EXTICR_VAL, CHG_WAKE_A_CLOCK_BIT);
+    chg_wake_arm(CHG_WAKE_B_GPIO_BASE, CHG_WAKE_B_PIN_NUM,
+                 CHG_WAKE_B_EXTICR_VAL, CHG_WAKE_B_CLOCK_BIT);
+    ram_vector_table[16 + CHG_A_EXTI_IRQn] = (uint32_t)Wake_EXTI_IRQHandler;
+    ram_vector_table[16 + CHG_B_EXTI_IRQn] = (uint32_t)Wake_EXTI_IRQHandler;
+    NVIC->ISER[0] = (1U << WAKE_EXTI_IRQn) | (1U << CHG_A_EXTI_IRQn)
+                  | (1U << CHG_B_EXTI_IRQn);
+#else
     NVIC->ISER[0] = (1U << WAKE_EXTI_IRQn);
+#endif
 
     // -- 5. Disable unused peripheral clocks --
     RCC->APBENR2 &= ~RCC_APBENR2_ADCEN;
@@ -893,7 +955,14 @@ static void __attribute__((noinline)) post_wake_resume(void) {
     // -- Tear down EXTI wake source --
     EXTI->IMR &= ~WAKE_EXTI_BIT;
     EXTI->RTSR &= ~WAKE_EXTI_BIT;
+#if HAS_CHG_WAKE
+    chg_wake_disarm(CHG_WAKE_A_GPIO_BASE, CHG_WAKE_A_PIN_NUM);
+    chg_wake_disarm(CHG_WAKE_B_GPIO_BASE, CHG_WAKE_B_PIN_NUM);
+    NVIC->ICER[0] = (1U << WAKE_EXTI_IRQn) | (1U << CHG_A_EXTI_IRQn)
+                  | (1U << CHG_B_EXTI_IRQn);
+#else
     NVIC->ICER[0] = (1U << WAKE_EXTI_IRQn);
+#endif
 
     // -- Reconfigure wake pin back to analog for ADC --
     {

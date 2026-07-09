@@ -193,7 +193,8 @@ def generate_config_header(channels: List[int],
                            indicator_warning_mv: int = 0,
                            indicator_low_mv: int = 0,
                            indicator_skip_warning: int = 4,
-                           indicator_skip_low: int = 8) -> str:
+                           indicator_skip_low: int = 8,
+                           charger_wake_pins=None) -> str:
     """Generate shellcode_config.h with all build-specific defines."""
 
     has_low = output_low_port is not None
@@ -342,6 +343,25 @@ def generate_config_header(channels: List[int],
         f"#define WAKE_PIN_PORT_NUM   {EXTICR_PORT_SEL[wake_port]}  // EXTICR port selector: 0=A, 1=B, 2=F",
         "",
     ]
+
+    # Charger ~CHG wake pins (open-drain, ext pull-up, low while charging).
+    # Falling-edge EXTI on these wakes the board when bus power is attached.
+    if charger_wake_pins:
+        if len(charger_wake_pins) != 2:
+            raise ValueError("charger_wake_pins needs exactly 2 pins (e.g. PF0,PB5)")
+        lines.append("// Charger ~CHG wake pins (falling-edge EXTI, wake on bus power attach)")
+        lines.append("#define HAS_CHG_WAKE          1")
+        for tag, pin_str in zip(("A", "B"), charger_wake_pins):
+            port, num = parse_pin_spec(pin_str)
+            lines += [
+                f"#define CHG_WAKE_{tag}_PIN_NUM    {num}  // P{port}{num}",
+                f"#define CHG_WAKE_{tag}_GPIO_BASE  GPIO{port}_BASE",
+                f"#define CHG_WAKE_{tag}_EXTICR_VAL {EXTICR_PORT_SEL[port]}",
+                f"#define CHG_WAKE_{tag}_CLOCK_BIT  {ord(port) - ord('A')}",
+            ]
+        lines.append("")
+    else:
+        lines += ["#define HAS_CHG_WAKE          0", ""]
 
     # Indicator LED configuration (ported from rtc-switch-monitor).
     # Drives the unused TIM1 channel (range output uses CH2/PB3) as a
@@ -601,7 +621,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
                                     indicator_warning_mv: int = 0,
                                     indicator_low_mv: int = 0,
                                     indicator_skip_warning: int = 4,
-                                    indicator_skip_low: int = 8) -> bytes:
+                                    indicator_skip_low: int = 8,
+                                    charger_wake_pins=None) -> bytes:
     """
     Generate ADC monitor shellcode with multi-channel scan and ring buffer.
 
@@ -794,6 +815,7 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         indicator_low_mv=indicator_low_mv,
         indicator_skip_warning=indicator_skip_warning,
         indicator_skip_low=indicator_skip_low,
+        charger_wake_pins=charger_wake_pins,
     )
     print("  Config header generated")
     print()
@@ -972,6 +994,8 @@ Examples:
                         help='LUT indices stepped per tick at warning battery (default: 4 = 4x rate)')
     parser.add_argument('--indicator-skip-low', type=int, default=8,
                         help='LUT indices stepped per tick at low battery (default: 8 = 8x rate)')
+    parser.add_argument('--charger-wake-pins', type=str, default='',
+                        help='Two comma-separated ~CHG pins for wake-on-bus-power, e.g. PF0,PB5 (default: disabled)')
     parser.add_argument('--indicator-low-mv', type=int, default=3300,
                         help='VCC below this (mV) breathes 4x faster (0 = disabled). '
                              'Default: 3300 (1S LiPo low). Needs VREFINT (CH12)')
@@ -1010,6 +1034,7 @@ Examples:
         indicator_low_mv=args.indicator_low_mv,
         indicator_skip_warning=args.indicator_skip_warning,
         indicator_skip_low=args.indicator_skip_low,
+        charger_wake_pins=[p.strip() for p in args.charger_wake_pins.split(',') if p.strip()] or None,
     )
 
     if args.output_hex:
