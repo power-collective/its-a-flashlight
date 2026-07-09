@@ -151,6 +151,16 @@ static void __attribute__((noinline)) adc_init(void) {
     RCC->APBENR2 |= RCC_APBENR2_ADCEN;
     delay_ms(1);
 
+    // Pulse the ADC peripheral reset. The PY32 ADC's DMA-request logic does
+    // not survive a disable + clock-gate cycle (post-wake it converts but
+    // never issues DMA requests; DR overruns and the ring buffer goes stale).
+    // Clearing OVR, toggling CFGR1.DMAEN, or a full ADEN cycle won't unwedge
+    // it — only an RCC reset restores cold-boot behavior.
+    RCC->APBRSTR2 |= RCC_APBRSTR2_ADCRST;
+    delay_cycles(10);
+    RCC->APBRSTR2 &= ~RCC_APBRSTR2_ADCRST;
+    delay_cycles(10);
+
     // Force disable for clean state
     iwdg_kick();
     adc_force_disable();
