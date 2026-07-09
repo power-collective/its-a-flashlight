@@ -186,7 +186,9 @@ def generate_config_header(channels: List[int],
                            indicator_active_low: int = 1,
                            indicator_speed: float = 0.1,
                            indicator_warning_mv: int = 0,
-                           indicator_low_mv: int = 0) -> str:
+                           indicator_low_mv: int = 0,
+                           indicator_skip_warning: int = 4,
+                           indicator_skip_low: int = 8) -> str:
     """Generate shellcode_config.h with all build-specific defines."""
 
     has_low = output_low_port is not None
@@ -390,6 +392,8 @@ def generate_config_header(channels: List[int],
             f"#define INDICATOR_LOW_VREFINT_THRESHOLD     {low_vrefint}"
                 + (f"  // VREFINT > {low_vrefint} means VCC < {indicator_low_mv}mV -> 4x breath"
                    if low_vrefint else "  // disabled"),
+            f"#define INDICATOR_SKIP_WARNING  {indicator_skip_warning}U  // LUT idx/tick at warning ({indicator_skip_warning}x rate)",
+            f"#define INDICATOR_SKIP_LOW      {indicator_skip_low}U  // LUT idx/tick at low battery ({indicator_skip_low}x rate)",
             "",
             f"// Gamma-corrected triangle wave LUT ({indicator_speed}Hz, {ind_period_s:.1f}s period, prescale={ind_prescale})",
             "static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {",
@@ -590,7 +594,9 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
                                     indicator_active_low: bool = True,
                                     indicator_speed: float = 0.1,
                                     indicator_warning_mv: int = 0,
-                                    indicator_low_mv: int = 0) -> bytes:
+                                    indicator_low_mv: int = 0,
+                                    indicator_skip_warning: int = 4,
+                                    indicator_skip_low: int = 8) -> bytes:
     """
     Generate ADC monitor shellcode with multi-channel scan and ring buffer.
 
@@ -733,9 +739,9 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         print(f"  Polarity: {'inverted (active-low/pFET)' if indicator_active_low else 'normal (active-high)'}")
         print(f"  Base breathe: {indicator_speed}Hz heartbeat (finder when switch OFF/LOW)")
         if indicator_warning_mv:
-            print(f"  Warning: VCC < {indicator_warning_mv}mV -> 2x breathe rate")
+            print(f"  Warning: VCC < {indicator_warning_mv}mV -> {indicator_skip_warning}x breathe rate")
         if indicator_low_mv:
-            print(f"  Low:     VCC < {indicator_low_mv}mV -> 4x breathe rate")
+            print(f"  Low:     VCC < {indicator_low_mv}mV -> {indicator_skip_low}x breathe rate")
         print(f"  Deep sleep: solid on (static GPIO)")
     print()
     print(f"Ranges (12-bit ADC, 0-4095):")
@@ -781,6 +787,8 @@ def generate_adc_monitor_shellcode(adc_channels: Optional[List[int]] = None,
         indicator_speed=indicator_speed,
         indicator_warning_mv=indicator_warning_mv,
         indicator_low_mv=indicator_low_mv,
+        indicator_skip_warning=indicator_skip_warning,
+        indicator_skip_low=indicator_skip_low,
     )
     print("  Config header generated")
     print()
@@ -955,6 +963,10 @@ Examples:
     parser.add_argument('--indicator-warning-mv', type=int, default=3500,
                         help='VCC below this (mV) breathes 2x faster (0 = disabled). '
                              'Default: 3500 (1S LiPo warning). Needs VREFINT (CH12)')
+    parser.add_argument('--indicator-skip-warning', type=int, default=4,
+                        help='LUT indices stepped per tick at warning battery (default: 4 = 4x rate)')
+    parser.add_argument('--indicator-skip-low', type=int, default=8,
+                        help='LUT indices stepped per tick at low battery (default: 8 = 8x rate)')
     parser.add_argument('--indicator-low-mv', type=int, default=3300,
                         help='VCC below this (mV) breathes 4x faster (0 = disabled). '
                              'Default: 3300 (1S LiPo low). Needs VREFINT (CH12)')
@@ -991,6 +1003,8 @@ Examples:
         indicator_speed=args.indicator_speed,
         indicator_warning_mv=args.indicator_warning_mv,
         indicator_low_mv=args.indicator_low_mv,
+        indicator_skip_warning=args.indicator_skip_warning,
+        indicator_skip_low=args.indicator_skip_low,
     )
 
     if args.output_hex:

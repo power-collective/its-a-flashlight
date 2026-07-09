@@ -93,6 +93,8 @@
 #define INDICATOR_PRESCALE      1U    // LUT advance every 1 ticks (6.0s cycle)
 #define INDICATOR_WARNING_VREFINT_THRESHOLD 1404  // VREFINT > 1404 means VCC < 3500mV -> 2x breath
 #define INDICATOR_LOW_VREFINT_THRESHOLD     1489  // VREFINT > 1489 means VCC < 3300mV -> 4x breath
+#define INDICATOR_SKIP_WARNING  4U  // LUT idx/tick at warning (4x rate)
+#define INDICATOR_SKIP_LOW      8U  // LUT idx/tick at low battery (8x rate)
 
 // Gamma-corrected triangle wave LUT (3.0Hz, 6.0s period, prescale=1)
 static const uint16_t indicator_lut[INDICATOR_LUT_SIZE] = {

@@ -110,8 +110,8 @@ volatile uint8_t vrefint_low_count = 0; // consecutive low-battery readings
 // Indicator LED state (breathing finder/heartbeat on the unused TIM1 channel)
 #if HAS_INDICATOR
 volatile uint8_t indicator_lut_index = 0;     // current position in triangle LUT
-volatile uint8_t indicator_lut_prescale = INDICATOR_PRESCALE; // ticks per LUT advance
-volatile uint8_t indicator_lut_counter = 0;   // prescaler countdown
+volatile uint8_t indicator_lut_counter = 0;   // prescaler countdown (period = INDICATOR_PRESCALE ticks)
+volatile uint8_t indicator_lut_skip = 1;      // LUT indices stepped per advance (battery urgency)
 #endif
 
 // Strobe mode state (readable via SWD)
@@ -651,22 +651,24 @@ void TIM3_IRQHandler(void) {
             (idx + ADC_BUFFER_SIZE - ind_vref_offset) % ADC_BUFFER_SIZE;
         uint16_t ind_vref = adc_buffer[ind_vref_target];
 
-        uint8_t ps = INDICATOR_PRESCALE;
+        // Battery urgency is conveyed by LUT index-skip, not prescale division
+        // (prescale can't go below 1, which clamps at the base rate for fast
+        // base configs). Skip multiplies the breathe rate directly: the
+        // effective cycle is LUT_SIZE/skip steps. Skips that don't divide 60
+        // wrap cleanly but land on different samples each cycle.
 #if INDICATOR_LOW_VREFINT_THRESHOLD > 0
         if (ind_vref > INDICATOR_LOW_VREFINT_THRESHOLD) {
-            ps = (INDICATOR_PRESCALE + 3) / 4;  // 4x speed
+            indicator_lut_skip = INDICATOR_SKIP_LOW;      // low battery
         } else
 #endif
 #if INDICATOR_WARNING_VREFINT_THRESHOLD > 0
         if (ind_vref > INDICATOR_WARNING_VREFINT_THRESHOLD) {
-            ps = (INDICATOR_PRESCALE + 1) / 2;  // 2x speed
+            indicator_lut_skip = INDICATOR_SKIP_WARNING;  // warning
         } else
 #endif
         {
-            ps = INDICATOR_PRESCALE;            // normal speed
+            indicator_lut_skip = 1;                       // normal
         }
-        if (ps < 1) ps = 1;
-        indicator_lut_prescale = ps;
     }
 #endif /* battery-rate breathing */
 
@@ -679,10 +681,11 @@ void TIM3_IRQHandler(void) {
     else
 #endif
         indicator_set_duty(indicator_lut[indicator_lut_index]);
-    if (++indicator_lut_counter >= indicator_lut_prescale) {
+    if (++indicator_lut_counter >= INDICATOR_PRESCALE) {
         indicator_lut_counter = 0;
-        if (++indicator_lut_index >= INDICATOR_LUT_SIZE)
-            indicator_lut_index = 0;
+        indicator_lut_index += indicator_lut_skip;
+        if (indicator_lut_index >= INDICATOR_LUT_SIZE)
+            indicator_lut_index -= INDICATOR_LUT_SIZE;
     }
 #endif /* HAS_INDICATOR */
 }
@@ -918,8 +921,8 @@ static void __attribute__((noinline)) post_wake_resume(void) {
     // its breathing animation from the top.
     indicator_init();
     indicator_lut_index = 0;
-    indicator_lut_prescale = INDICATOR_PRESCALE;
     indicator_lut_counter = 0;
+    indicator_lut_skip = 1;
 #endif
 #endif
 
@@ -991,8 +994,8 @@ __attribute__((noreturn)) void shellcode_main(void) {
 #endif
 #if HAS_INDICATOR
     indicator_lut_index = 0;
-    indicator_lut_prescale = INDICATOR_PRESCALE;
     indicator_lut_counter = 0;
+    indicator_lut_skip = 1;
 #endif
 #if STROBE_MODE
     strobe_active = 0;
