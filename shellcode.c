@@ -98,6 +98,10 @@ volatile uint8_t adc_range_state = 0; // 0=none, 1=low, 2=mid, 3=high
 // Deep sleep state (readable via SWD)
 volatile uint8_t sleep_requested = 0;  // 1 = main loop should enter stop mode
 volatile uint8_t sleep_state = 0;      // 0=active, 1=sleeping (for SWD host)
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0
+volatile uint8_t sleep_prev_range = 0;    // last range seen by the inactivity timer
+volatile uint32_t inactivity_ticks = 0;   // ticks since last switch movement
+#endif
 
 #if DEEP_SLEEP_BATTERY_MV > 0
 volatile uint8_t vrefint_low_count = 0; // consecutive low-battery readings
@@ -534,7 +538,20 @@ void TIM3_IRQHandler(void) {
     int in_mid = (adc_val >= MID_RANGE_MIN && adc_val <= MID_RANGE_MAX);
     int in_low = (adc_val >= LOW_RANGE_MIN && adc_val <= LOW_RANGE_MAX);
 
-    adc_range_state = in_high ? 3 : (in_mid ? 2 : (in_low ? 1 : 0));
+    uint8_t range_now = in_high ? 3 : (in_mid ? 2 : (in_low ? 1 : 0));
+    adc_range_state = range_now;
+
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0
+    // Inactivity timer: any switch movement restarts the sleep countdown, so
+    // the light sleeps DEEP_SLEEP_TIMEOUT after the LAST interaction, not
+    // after absolute uptime.
+    if (range_now != sleep_prev_range) {
+        sleep_prev_range = range_now;
+        inactivity_ticks = 0;
+    } else {
+        inactivity_ticks++;
+    }
+#endif
 
 #if STROBE_MODE && PWM_MODE
     // Off/on-twice gesture (LOW->MID->LOW->MID within the window) toggles strobe.
@@ -589,7 +606,7 @@ void TIM3_IRQHandler(void) {
     // ---- Deep sleep trigger checks ----
 
 #if DEEP_SLEEP_TIMEOUT_TICKS > 0
-    if (adc_isr_count >= DEEP_SLEEP_TIMEOUT_TICKS)
+    if (inactivity_ticks >= DEEP_SLEEP_TIMEOUT_TICKS)
         sleep_requested = 1;
 #endif
 
@@ -912,6 +929,10 @@ static void __attribute__((noinline)) post_wake_resume(void) {
     // Reset sleep triggers for another cycle
     adc_isr_count = 0;
     sleep_requested = 0;
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0
+    sleep_prev_range = 0;
+    inactivity_ticks = 0;
+#endif
 #if DEEP_SLEEP_BATTERY_MV > 0
     vrefint_low_count = 0;
 #endif
@@ -961,6 +982,10 @@ __attribute__((noreturn)) void shellcode_main(void) {
     adc_range_state = 0;
     sleep_requested = 0;
     sleep_state = 0;
+#if DEEP_SLEEP_TIMEOUT_TICKS > 0
+    sleep_prev_range = 0;
+    inactivity_ticks = 0;
+#endif
 #if DEEP_SLEEP_BATTERY_MV > 0
     vrefint_low_count = 0;
 #endif
