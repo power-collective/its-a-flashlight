@@ -834,9 +834,14 @@ static void __attribute__((noinline)) enter_deep_sleep(void) {
     RCC->APBENR1 |= RCC_APBENR1_PWREN;
     delay_cycles(100);
 
-    // LPR = 1 (Low Power Regulator), VOS = 1 (drop to 1.0V core)
-    // Keep SRAM_RETV at default (0b111) for full SRAM retention
-    PWR->CR1 |= PWR_CR1_LPR | PWR_CR1_VOS;
+    // Stop mode runs on the MAIN regulator, not the low-power one. With
+    // LPR|VOS set (1.0V core + LP regulator) the chip never wakes from true
+    // stop on this part — the EXTI edge fires but the core stays down until
+    // power-on reset. (Under DBG_STOP the regulator never actually drops, so
+    // debug testing masks this.) Plain stop costs somewhat more sleep current
+    // but wakes reliably. Keep SRAM_RETV at default (0b111) for retention.
+    // Do NOT re-enable without bench-testing a true-stop wake:
+    // PWR->CR1 |= PWR_CR1_LPR | PWR_CR1_VOS;
 
     // -- 7. Enter Stop Mode --
     sleep_state = 1;
