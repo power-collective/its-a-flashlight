@@ -1,0 +1,21 @@
+# bd0053-pwm — current bd0053 tuning: 12 s breathing cycle, 8 h deep sleep.
+#
+# This is the config the tracked artifacts had drifted to (prescale 2 =
+# 12 s cycle from speed 0.1 Hz, 8 h timeout, no charger wake) and supersedes
+# the older bd0053_pwm.sh recipe (which used speed 0.167, 1 h timeout, and
+# PF0/PB5 charger wake). Add a [deep_sleep].charger_wake_pins list to re-enable
+# wake-on-bus-power.
+
+name = "bd0053-pwm"
+description = "BD0053_v05 — PWM output, 12 s breathing indicator, 8 h sleep"
+
+[pwm]
+enabled = true
+
+[indicator]
+pin = "PA11"          # active-low pFET gate (default)
+speed = 0.1           # 0.1 Hz base -> prescale 2, 12 s breathing cycle
+
+[deep_sleep]
+timeout_hours = 8.0
+# charger_wake_pins = ["PF0", "PB5"]   # uncomment for wake-on-bus-power

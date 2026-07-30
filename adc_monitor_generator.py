@@ -28,12 +28,16 @@ Usage:
 
 import os
 import subprocess
+import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 # Import PY32F003 class for hardware constants and utilities
 from py32tools.pyrsp_py32f003 import PY32F003
+
+CONFIGS_DIR = Path(__file__).parent / "configs"
 
 # =============================================================================
 # Hardware Definitions
@@ -890,6 +894,167 @@ def parse_channel_list(s: str) -> List[int]:
     return [int(x.strip()) for x in s.split(',')]
 
 
+# ---------------------------------------------------------------------------
+# TOML config presets
+#
+# A config is a TOML file describing one board setup. Keys are grouped into
+# readable tables and map onto generate_adc_monitor_shellcode() kwargs. The
+# Makefile selects one by name (configs/<name>.toml); the loader turns it into
+# a kwargs dict, and CLI flags (main()) then override individual keys.
+# Requires Python 3.11+ for stdlib tomllib.
+#
+# Schema (ranges are "MIN-MAX" strings; pins are "PA11" strings):
+#
+#   name        = "bd0053-pwm"        # optional; defaults to filename stem
+#   description = "..."               # optional; free text
+#
+#   [adc]
+#   channels = [2, 8, 9, 12]          # scanned channels (list or "2,8,9,12")
+#   range_channel = 2                 # channel compared against the ranges
+#
+#   [outputs]                         # GPIO/PWM range outputs
+#   high = "PA11"; mid = "PB3"; low = "PA15"   # low omitted -> no LOW gpio
+#   active_high = false               # false = active-low pFET gates
+#   high_range = "3500-4095"; mid_range = "350-500"; low_range = "0-100"
+#
+#   [pwm]                             # optional; TIM1 PWM instead of GPIO bang
+#   enabled = true
+#   duty_high = 80.0; duty_mid = 10.0
+#
+#   [indicator]                       # optional breathing LED (PWM mode)
+#   pin = "PA11"; active_high = false
+#   speed = 0.167                     # base breathing Hz
+#   warning_mv = 3500; low_mv = 3300  # VCC thresholds (need VREFINT)
+#   skip_warning = 4; skip_low = 8    # LUT step/tick at each threshold
+#
+#   [deep_sleep]                      # optional; both triggers 0 = disabled
+#   timeout_hours = 8.0
+#   battery_mv = 0
+#   charger_wake_pins = ["PF0", "PB5"]   # wake-on-bus-power ~CHG pins
+#
+#   sysclk_mhz = 24.0
+#   ram_addr   = "0x20000A00"
+# ---------------------------------------------------------------------------
+
+_KNOWN_TOP = {"name", "description", "sysclk_mhz", "ram_addr",
+              "adc", "outputs", "pwm", "indicator", "deep_sleep"}
+_KNOWN_TABLE = {
+    "adc": {"channels", "range_channel"},
+    "outputs": {"high", "mid", "low", "active_high",
+                "high_range", "mid_range", "low_range"},
+    "pwm": {"enabled", "duty_high", "duty_mid"},
+    "indicator": {"pin", "active_high", "speed", "warning_mv", "low_mv",
+                  "skip_warning", "skip_low"},
+    "deep_sleep": {"timeout_hours", "battery_mv", "charger_wake_pins"},
+}
+
+
+def _reject_unknown(keys, allowed, where):
+    unknown = sorted(set(keys) - allowed)
+    if unknown:
+        raise ValueError(
+            f"unknown key(s) {unknown} in {where}; allowed: {sorted(allowed)}")
+
+
+def _as_channel_list(v):
+    """Accept a TOML list [2,8,9] or a "2,8,9" string."""
+    return parse_channel_list(v) if isinstance(v, str) else [int(x) for x in v]
+
+
+def load_config(name_or_path: str) -> dict:
+    """Load a config preset TOML by name (configs/<name>.toml) or path."""
+    p = Path(name_or_path)
+    if not p.exists():
+        p = CONFIGS_DIR / f"{name_or_path}.toml"
+    if not p.exists():
+        raise FileNotFoundError(
+            f"config {name_or_path!r} not found "
+            f"(looked in {CONFIGS_DIR} and as a path)")
+    with open(p, "rb") as f:
+        return resolve_config(tomllib.load(f))
+
+
+def resolve_config(toml: dict) -> dict:
+    """Turn a parsed config TOML into generate_adc_monitor_shellcode() kwargs.
+
+    Unset optional fields are omitted so the function's own defaults apply;
+    CLI flags in main() override on top of the returned dict.
+    """
+    _reject_unknown(toml, _KNOWN_TOP, "config")
+    for table, allowed in _KNOWN_TABLE.items():
+        if table in toml:
+            if not isinstance(toml[table], dict):
+                raise ValueError(f"[{table}] must be a table")
+            _reject_unknown(toml[table], allowed, f"[{table}]")
+
+    kw: dict = {}
+
+    if "sysclk_mhz" in toml:
+        kw["sysclk_hz"] = int(float(toml["sysclk_mhz"]) * 1e6)
+    if "ram_addr" in toml:
+        ram = toml["ram_addr"]
+        kw["ram_address"] = int(ram, 0) if isinstance(ram, str) else int(ram)
+
+    adc = toml.get("adc", {})
+    if "channels" in adc:
+        kw["adc_channels"] = _as_channel_list(adc["channels"])
+    if "range_channel" in adc:
+        kw["range_channel"] = adc["range_channel"]
+
+    out = toml.get("outputs", {})
+    if "high" in out:
+        kw["output_high_pin"] = out["high"]
+    if "mid" in out:
+        kw["output_mid_pin"] = out["mid"]
+    # An omitted "low" means no LOW gpio (matches --no-low-gpio).
+    kw["output_low_pin"] = out.get("low")
+    if "high_range" in out:
+        kw["high_range"] = parse_range(out["high_range"])
+    if "mid_range" in out:
+        kw["mid_range"] = parse_range(out["mid_range"])
+    if "low_range" in out:
+        kw["low_range"] = parse_range(out["low_range"])
+    if "active_high" in out:
+        lvl = 1 if out["active_high"] else 0
+        kw["output_high_active"] = lvl
+        kw["output_mid_active"] = lvl
+        kw["output_low_active"] = lvl
+
+    pwm = toml.get("pwm")
+    if pwm is not None:
+        kw["pwm_mode"] = pwm.get("enabled", True)
+        if "duty_high" in pwm:
+            kw["pwm_duty_high"] = pwm["duty_high"]
+        if "duty_mid" in pwm:
+            kw["pwm_duty_mid"] = pwm["duty_mid"]
+
+    ind = toml.get("indicator")
+    if ind is not None and ind.get("pin"):
+        kw["indicator_pin"] = ind["pin"]
+        kw["indicator_active_low"] = not ind.get("active_high", False)
+        if "speed" in ind:
+            kw["indicator_speed"] = ind["speed"]
+        if "warning_mv" in ind:
+            kw["indicator_warning_mv"] = ind["warning_mv"]
+        if "low_mv" in ind:
+            kw["indicator_low_mv"] = ind["low_mv"]
+        if "skip_warning" in ind:
+            kw["indicator_skip_warning"] = ind["skip_warning"]
+        if "skip_low" in ind:
+            kw["indicator_skip_low"] = ind["skip_low"]
+
+    ds = toml.get("deep_sleep")
+    if ds is not None:
+        if "timeout_hours" in ds:
+            kw["deep_sleep_timeout_hours"] = ds["timeout_hours"]
+        if "battery_mv" in ds:
+            kw["deep_sleep_battery_mv"] = ds["battery_mv"]
+        pins = ds.get("charger_wake_pins")
+        kw["charger_wake_pins"] = list(pins) if pins else None
+
+    return kw
+
+
 def main():
     import argparse
 
@@ -933,115 +1098,144 @@ Examples:
         """
     )
 
-    parser.add_argument('--adc-channels', type=str, default='2,8,9,12',
+    # The normal path is a TOML config preset; CLI flags override individual
+    # keys on top of it. Flag defaults are None (or False for store_true) so an
+    # unpassed flag never clobbers a preset value.
+    parser.add_argument('--config', '-c', default=None,
+                        help='TOML config preset by name (configs/<name>.toml) '
+                             'or path; CLI flags override its keys')
+    parser.add_argument('--adc-channels', type=str, default=None,
                         help='Comma-separated ADC channels to scan (default: 2,8,9,12)')
-    parser.add_argument('--range-channel', type=int, default=2,
+    parser.add_argument('--range-channel', type=int, default=None,
                         help='Channel to use for GPIO range comparison (default: 2)')
-    parser.add_argument('--output-high', type=str, default='PA11',
+    parser.add_argument('--output-high', type=str, default=None,
                         help='GPIO for HIGH_RANGE indicator (default: PA11)')
-    parser.add_argument('--output-mid', type=str, default='PB3',
+    parser.add_argument('--output-mid', type=str, default=None,
                         help='GPIO for MID_RANGE indicator (default: PB3)')
-    parser.add_argument('--output-low', type=str, default='PA15',
+    parser.add_argument('--output-low', type=str, default=None,
                         help='GPIO for LOW_RANGE indicator (default: PA15)')
-    parser.add_argument('--no-low-gpio', action='store_true',
+    parser.add_argument('--no-low-gpio', action='store_true', default=False,
                         help='Disable LOW_RANGE GPIO output')
 
-    parser.add_argument('--high-range', type=str, default='3500-4095',
+    parser.add_argument('--high-range', type=str, default=None,
                         help='HIGH range as MIN-MAX (default: 3500-4095)')
-    parser.add_argument('--mid-range', type=str, default='350-500',
+    parser.add_argument('--mid-range', type=str, default=None,
                         help='MID range as MIN-MAX (default: 350-500)')
-    parser.add_argument('--low-range', type=str, default='0-100',
+    parser.add_argument('--low-range', type=str, default=None,
                         help='LOW range as MIN-MAX (default: 0-100)')
 
-    parser.add_argument('--active-high', action='store_true',
+    parser.add_argument('--active-high', action='store_true', default=False,
                         help='Outputs are active-high (default: active-low for PFET gates)')
 
-    parser.add_argument('--ram-addr', type=lambda x: int(x, 0), default=0x20000A00,
+    parser.add_argument('--ram-addr', type=lambda x: int(x, 0), default=None,
                         help='Target RAM address (default: 0x20000A00)')
-    parser.add_argument('--sysclk-mhz', type=float, default=24.0,
+    parser.add_argument('--sysclk-mhz', type=float, default=None,
                         help='System clock in MHz (default: 24.0)')
     parser.add_argument('--save-output', type=str,
                         help='Directory to save build artifacts')
     parser.add_argument('--output-hex', action='store_true',
                         help='Print shellcode as hex')
 
-    parser.add_argument('--deep-sleep-timeout', type=float, default=0,
+    parser.add_argument('--deep-sleep-timeout', type=float, default=None,
                         help='Hours before entering deep sleep (0 = disabled, e.g. 8)')
-    parser.add_argument('--deep-sleep-battery', type=int, default=0,
+    parser.add_argument('--deep-sleep-battery', type=int, default=None,
                         help='Battery voltage threshold in mV for deep sleep (0 = disabled, e.g. 3900)')
 
-    parser.add_argument('--pwm-mode', action='store_true',
+    parser.add_argument('--pwm-mode', action='store_true', default=False,
                         help='Use TIM1 PWM on PB3 (CH2) and PA11 (CH4) instead of GPIO bang. '
                              'Switch position controls duty cycle: OFF=0%%, MID and HIGH '
                              'set by --pwm-duty-mid / --pwm-duty-high')
-    parser.add_argument('--pwm-duty-high', type=float, default=80.0,
+    parser.add_argument('--pwm-duty-high', type=float, default=None,
                         help='PWM duty %% for the HIGH switch position (default: 80)')
-    parser.add_argument('--pwm-duty-mid', type=float, default=10.0,
+    parser.add_argument('--pwm-duty-mid', type=float, default=None,
                         help='PWM duty %% for the MID switch position (default: 10)')
 
     parser.add_argument('--indicator-pin', type=str, default=None,
                         help='GPIO for the breathing indicator LED (PWM mode only). '
                              'The range output uses TIM1_CH2/PB3, so the indicator must '
                              'use PA11 (TIM1_CH4). Default: disabled')
-    parser.add_argument('--indicator-active-high', action='store_true',
+    parser.add_argument('--indicator-active-high', action='store_true', default=False,
                         help='Indicator PWM is active-HIGH (default: active-LOW for pFET gate)')
-    parser.add_argument('--indicator-speed', type=float, default=0.1,
+    parser.add_argument('--indicator-speed', type=float, default=None,
                         help='Base indicator breathing frequency in Hz (default: 0.1 = 10s cycle)')
-    parser.add_argument('--indicator-warning-mv', type=int, default=3500,
+    parser.add_argument('--indicator-warning-mv', type=int, default=None,
                         help='VCC below this (mV) breathes 2x faster (0 = disabled). '
                              'Default: 3500 (1S LiPo warning). Needs VREFINT (CH12)')
-    parser.add_argument('--indicator-skip-warning', type=int, default=4,
+    parser.add_argument('--indicator-skip-warning', type=int, default=None,
                         help='LUT indices stepped per tick at warning battery (default: 4 = 4x rate)')
-    parser.add_argument('--indicator-skip-low', type=int, default=8,
+    parser.add_argument('--indicator-skip-low', type=int, default=None,
                         help='LUT indices stepped per tick at low battery (default: 8 = 8x rate)')
-    parser.add_argument('--charger-wake-pins', type=str, default='',
+    parser.add_argument('--charger-wake-pins', type=str, default=None,
                         help='Two comma-separated ~CHG pins for wake-on-bus-power, e.g. PF0,PB5 (default: disabled)')
-    parser.add_argument('--indicator-low-mv', type=int, default=3300,
+    parser.add_argument('--indicator-low-mv', type=int, default=None,
                         help='VCC below this (mV) breathes 4x faster (0 = disabled). '
                              'Default: 3300 (1S LiPo low). Needs VREFINT (CH12)')
 
     args = parser.parse_args()
 
-    sysclk_hz = int(args.sysclk_mhz * 1e6)
-    channels = parse_channel_list(args.adc_channels)
+    # Layer 1: config preset (if any) becomes the base kwargs.
+    try:
+        kwargs = load_config(args.config) if args.config else {}
+    except (FileNotFoundError, ValueError, tomllib.TOMLDecodeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
-    output_low = None if args.no_low_gpio else args.output_low
+    # Layer 2: explicit CLI flags override individual keys. Each is applied
+    # only when the flag was actually passed (not left at its None default).
+    def override(kwarg, value, transform=lambda v: v):
+        if value is not None:
+            kwargs[kwarg] = transform(value)
 
-    shellcode = generate_adc_monitor_shellcode(
-        adc_channels=channels,
-        range_channel=args.range_channel,
-        output_high_pin=args.output_high,
-        output_mid_pin=args.output_mid,
-        output_low_pin=output_low,
-        high_range=parse_range(args.high_range),
-        mid_range=parse_range(args.mid_range),
-        low_range=parse_range(args.low_range),
-        output_high_active=1 if args.active_high else 0,
-        output_mid_active=1 if args.active_high else 0,
-        output_low_active=1 if args.active_high else 0,
-        ram_address=args.ram_addr,
-        sysclk_hz=sysclk_hz,
-        save_output=args.save_output,
-        deep_sleep_timeout_hours=args.deep_sleep_timeout,
-        deep_sleep_battery_mv=args.deep_sleep_battery,
-        pwm_mode=args.pwm_mode,
-        pwm_duty_high=args.pwm_duty_high,
-        pwm_duty_mid=args.pwm_duty_mid,
-        indicator_pin=args.indicator_pin,
-        indicator_active_low=not args.indicator_active_high,
-        indicator_speed=args.indicator_speed,
-        indicator_warning_mv=args.indicator_warning_mv,
-        indicator_low_mv=args.indicator_low_mv,
-        indicator_skip_warning=args.indicator_skip_warning,
-        indicator_skip_low=args.indicator_skip_low,
-        charger_wake_pins=[p.strip() for p in args.charger_wake_pins.split(',') if p.strip()] or None,
-    )
+    override('adc_channels', args.adc_channels, parse_channel_list)
+    override('range_channel', args.range_channel)
+    override('output_high_pin', args.output_high)
+    override('output_mid_pin', args.output_mid)
+    override('output_low_pin', args.output_low)
+    override('high_range', args.high_range, parse_range)
+    override('mid_range', args.mid_range, parse_range)
+    override('low_range', args.low_range, parse_range)
+    override('ram_address', args.ram_addr)
+    override('sysclk_hz', args.sysclk_mhz, lambda mhz: int(mhz * 1e6))
+    override('save_output', args.save_output)
+    override('deep_sleep_timeout_hours', args.deep_sleep_timeout)
+    override('deep_sleep_battery_mv', args.deep_sleep_battery)
+    override('pwm_duty_high', args.pwm_duty_high)
+    override('pwm_duty_mid', args.pwm_duty_mid)
+    override('indicator_pin', args.indicator_pin)
+    override('indicator_speed', args.indicator_speed)
+    override('indicator_warning_mv', args.indicator_warning_mv)
+    override('indicator_low_mv', args.indicator_low_mv)
+    override('indicator_skip_warning', args.indicator_skip_warning)
+    override('indicator_skip_low', args.indicator_skip_low)
+
+    # store_true flags: one-directional overrides.
+    if args.no_low_gpio:
+        kwargs['output_low_pin'] = None
+    if args.active_high:
+        kwargs['output_high_active'] = 1
+        kwargs['output_mid_active'] = 1
+        kwargs['output_low_active'] = 1
+    if args.pwm_mode:
+        kwargs['pwm_mode'] = True
+    if args.indicator_active_high:
+        kwargs['indicator_active_low'] = False
+    if args.charger_wake_pins is not None:
+        kwargs['charger_wake_pins'] = (
+            [p.strip() for p in args.charger_wake_pins.split(',') if p.strip()]
+            or None)
+
+    try:
+        shellcode = generate_adc_monitor_shellcode(**kwargs)
+    except (ValueError, RuntimeError, TypeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
     if args.output_hex:
         print("Shellcode (hex):")
         print(shellcode.hex())
         print()
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

@@ -40,15 +40,15 @@ memory map, copy-stub details, and hard-won debugging notes.
 
 | Path | What it is |
 |---|---|
+| `Makefile` | `make build/loadram/flash/query CONFIG=<name>` over `configs/` |
+| `configs/` | One TOML preset per board config (`<name>.toml`) |
 | `adc_monitor_generator.py` | Code generator → emits `shellcode.c` / `.elf` / `.bin` and `shellcode_config.h` |
 | `shellcode_template.c/.h` | C source the generator compiles |
-| `shellcode.ld` | Linker script (RAM-resident image) |
-| `pyrsp_py32f003.py` | Host-side PY32F003/F030 debugger class (Black Magic Probe / GDB-RSP) |
-| `inject_and_run.py` | Inject + run a generated image via pyrsp |
+| `inject_and_run.py` | Inject + run a generated image via the shared `py32tools` driver |
 | `query_state.py`, `read_adc_buffer.py`, `repl.py` | Legacy GDB/pyrsp host tools |
 | `live-tools/` | Rust replacement for the host tools — native probe-rs, no GDB server |
 | `py32f0xx.h` | PY32F0xx device header (third-party, see Credits) |
-| `*.sh` | Probe-bring-up / flash convenience scripts |
+| `init.sh`, `ensure_gdb_server.sh` | SWD probe bring-up + auto-start GDB server (used by make) |
 
 ## Requirements
 
@@ -61,26 +61,36 @@ memory map, copy-stub details, and hard-won debugging notes.
 
 ## Quick start
 
-Generate an image (PWM mode, ~8 h deep-sleep timeout) and write the artifacts
-into the current directory:
+Board configurations live as TOML presets under [`configs/`](configs/), one
+`<name>.toml` per setup (key = value, grouped into `[adc]` / `[outputs]` /
+`[pwm]` / `[indicator]` / `[deep_sleep]` tables — see the schema comment atop
+[`adc_monitor_generator.py`](adc_monitor_generator.py) or the shipped files).
+Build, inject, flash, and query by name:
 
 ```sh
-python3 adc_monitor_generator.py --deep-sleep-timeout 8 --pwm-mode --save-output .
+make list                        # show available configs
+make build   CONFIG=bd0053-pwm   # generate build/bd0053-pwm/shellcode.{bin,elf}
+make loadram CONFIG=bd0053-pwm   # build, then inject into RAM and run (volatile)
+make flash   CONFIG=bd0053-pwm   # build, then flash for persistent boot
+make query   CONFIG=bd0053-pwm   # read live firmware state over SWD (no halt)
 ```
 
-Generate a GPIO-bang build with custom pins and channels:
+`CONFIG` defaults to `bd0053-pwm`. Artifacts go to `build/<config>/` and are
+gitignored. The GDB server (`init.sh` → `127.0.0.1:1337`) is started
+automatically; its Glasgow SWD port defaults to B0/B1, overridable per-run
+with `SWCLK=A0 SWDIO=A1 make loadram` (the two ports are symmetric).
 
-```sh
-python3 adc_monitor_generator.py \
-  --deep-sleep-timeout 8 \
-  --output-high PA4 --output-mid PA5 --no-low-gpio --active-high \
-  --adc-channels 7,3,6,12 --range-channel 7 \
-  --save-output .
-```
+Shipped configs:
 
-Run `python3 adc_monitor_generator.py --help` for the full option set
-(channels, output pins, range thresholds, RAM address, sysclk, deep-sleep
-battery cutoff, …).
+| Config | Board | Setup |
+|--------|-------|-------|
+| `bd0027`     | BD0027 | GPIO range outputs PA4/PA5, active-high, CH7/3/6/12, 8 h sleep |
+| `bd0053`     | BD0053_v05 | PWM range output + breathing indicator on PA11, 8 h sleep |
+| `bd0053-pwm` | BD0053_v05 | as bd0053 but 12 s breathing cycle (speed 0.1 Hz) |
+
+CLI flags override individual keys on top of a preset (`--config
+configs/bd0027.toml --deep-sleep-timeout 2`). Run
+`python3 adc_monitor_generator.py --help` for the full flag set.
 
 ### Flash + run
 

@@ -1,0 +1,19 @@
+# bd0053 — TIM1 PWM range output + breathing indicator, deep sleep after 8h.
+# Was: adc_monitor_generator.py --deep-sleep-timeout 8 --pwm-mode
+#      --indicator-pin PA11
+#
+# PWM mode drives the range output on TIM1_CH2/PB3; the indicator therefore
+# must use PA11 (TIM1_CH4). Defaults apply for channels (2,8,9,12), ranges,
+# and the active-low pFET output polarity.
+
+name = "bd0053"
+description = "BD0053_v05 — PWM range output + breathing indicator on PA11"
+
+[pwm]
+enabled = true
+
+[indicator]
+pin = "PA11"          # active-low pFET gate (default)
+
+[deep_sleep]
+timeout_hours = 8.0

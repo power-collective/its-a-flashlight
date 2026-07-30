@@ -1,0 +1,20 @@
+# bd0027 — GPIO range outputs, active-high, deep sleep after 8h.
+# Was: adc_monitor_generator.py --deep-sleep-timeout 8 --output-high PA4
+#      --output-mid PA5 --no-low-gpio --active-high --adc-channels 7,3,6,12
+#      --range-channel 7
+
+name = "bd0027"
+description = "BD0027 — GPIO range outputs (PA4/PA5), active-high"
+
+[adc]
+channels = [7, 3, 6, 12]
+range_channel = 7
+
+[outputs]
+high = "PA4"
+mid = "PA5"
+# low omitted -> no LOW gpio (was --no-low-gpio)
+active_high = true
+
+[deep_sleep]
+timeout_hours = 8.0
