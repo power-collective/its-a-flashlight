@@ -94,6 +94,8 @@ volatile uint16_t adc_buffer_index = 0;
 volatile uint16_t adc_last_value = 0;
 volatile uint32_t adc_isr_count = 0;
 volatile uint8_t adc_range_state = 0; // 0=none, 1=low, 2=mid, 3=high
+volatile uint32_t adc_wedge_count = 0;    // consecutive recovery attempts in the current wedge episode (0 = healthy)
+volatile uint32_t adc_recovery_count = 0; // wedge episodes successfully recovered (attempt held for a full tick)
 
 // Deep sleep state (readable via SWD)
 volatile uint8_t sleep_requested = 0;  // 1 = main loop should enter stop mode
@@ -194,6 +196,20 @@ static void __attribute__((noinline)) adc_init(void) {
 
     // Enable DMA clock and configure DMA1_Channel1 for ADC circular transfer
     RCC->AHBENR |= RCC_AHBENR_DMAEN;
+
+    // Pulse the DMA block reset as well. The wedge can also latch on the DMA
+    // side of the ADC request/EOT handshake: once it does, the ADC converts
+    // but never issues a single DMA request again (CNDTR parks at full count,
+    // OVR relatches within one scan group), and the ADCRST pulse above cannot
+    // clear it — recovery then re-runs every TIM3 tick forever. Verified live
+    // over SWD: with the recovery loop spinning for hours, one DMARST pulse
+    // unwedged it instantly. Only DMA channel 1 is used, so resetting the
+    // whole block is safe here.
+    RCC->AHBRSTR |= RCC_AHBRSTR_DMARST;
+    delay_cycles(10);
+    RCC->AHBRSTR &= ~RCC_AHBRSTR_DMARST;
+    delay_cycles(10);
+
     DMA1_Channel1->CCR = 0;  // Disable channel for configuration
     DMA1_Channel1->CPAR = (uint32_t)&ADC1->DR;
     DMA1_Channel1->CMAR = (uint32_t)adc_buffer;
@@ -510,6 +526,28 @@ void TIM3_IRQHandler(void) {
 
     // Kick watchdog
     iwdg_kick();
+
+    // Runtime recovery for the PY32 ADC DMA-request wedge (see adc_init).
+    // Besides the disable/clock-gate trigger, the request logic can also die
+    // spontaneously at a circular-reload boundary (CNDTR parks at full count,
+    // conversions continue, OVR latches, ring buffer freezes). In healthy
+    // operation DMA drains DR before the next EOC so OVR never sets; any OVR
+    // means requests stopped. Full ADCRST + DMARST re-init is the only known
+    // cure (ADCRST alone misses the DMA-side latch and this recovery then
+    // fires every tick without effect) and costs a few ms once — TIM1 PWM
+    // output is untouched.
+    if (ADC1->ISR & ADC_ISR_OVR) {
+        adc_force_disable();
+        adc_init();
+        adc_start();
+        adc_wedge_count++;
+    } else if (adc_wedge_count) {
+        // OVR stayed clear for a full tick after a recovery attempt: the
+        // un-wedge held. A wedge_count stuck >0 across ticks means recovery
+        // is failing (the pre-DMARST failure mode).
+        adc_recovery_count++;
+        adc_wedge_count = 0;
+    }
 
     // Read DMA's current position in the ring buffer.
     // CNDTR is an atomic hardware read — no lock needed.
@@ -1052,6 +1090,8 @@ __attribute__((noreturn)) void shellcode_main(void) {
     adc_last_value = 0;
     adc_isr_count = 0;
     adc_range_state = 0;
+    adc_wedge_count = 0;
+    adc_recovery_count = 0;
     sleep_requested = 0;
     sleep_state = 0;
 #if DEEP_SLEEP_TIMEOUT_TICKS > 0

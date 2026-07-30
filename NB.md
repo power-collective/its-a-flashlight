@@ -202,3 +202,47 @@ pinned at a small constant only when sampled via GDB but climbing via
    see py32tools `enable_debug_clock()`).
 5. One bd0053 unit has a dead main-LED output stage (PB3 measured hard low
    with LED dark — pFET/LED/power-path failure, not firmware).
+
+---
+
+## 2026-07-25 — ADC wedge state can live in the DMA block; ADCRST alone insufficient
+
+Symptom: `adc_wedge_count` climbing in lockstep with `adc_isr_count` (one
+recovery per TIM3 tick, for hours), `adc_last_value` frozen at stale
+"switch LOW". Live registers: `ADC_CR=0x5` (converting), `ADC_ISR=0x1E`
+(EOC|EOS|OVR latched), `DMA_CNDTR1` parked at 128 across repeated reads,
+`DMA_ISR` never re-sets after an IFCR clear — i.e. after every full
+ADCRST + re-init + ADSTART the ADC converts but issues **zero** DMA
+requests, and OVR relatches within one scan group.
+
+Diagnosis via `adc-live peek/poke` (no halt):
+- IFCR clear + 500 ms wait → `DMA_ISR` stays 0: not "one lap then dies",
+  requests are dead from the start of every recovery.
+- OVR clear alone → no effect (as before).
+- **`RCC_AHBRSTR` DMARST pulse (poke 0x40021028 = 1, then 0) → next
+  firmware recovery succeeded instantly**: CNDTR advancing, OVR gone,
+  `adc_wedge_count` frozen, live values back (switch read HIGH again).
+
+Conclusion: the disable/clock-gate wedge can latch on the **DMA side of the
+ADC request/EOT handshake**, which APB ADCRST does not reach. Once latched
+there, the runtime recovery (ADCRST-only) spins forever. Fix: `adc_init()`
+now pulses AHB `DMARST` alongside `ADCRST` before reconfiguring the channel
+(only DMA CH1 is in use, so block reset is safe). Template + regenerated
+artifacts updated (3029 bytes); BSS symbol addresses unchanged vs the
+previously injected build, so `adc-live --elf shellcode.elf query` remains
+valid against the running board. Running board was unwedged live via the
+SWD DMARST poke; the rebuilt shellcode needs re-injecting for the fix to
+apply autonomously next time.
+
+Also noted: `post_wake_resume()` resets `adc_isr_count` but not
+`adc_wedge_count` (intentional: cumulative diagnostic), which is why the
+wedge count can exceed the tick count after sleep cycles.
+
+Follow-up: wedge counters split into attempts vs successes. `adc_wedge_count`
+is now *consecutive recovery attempts in the current episode* (0 = healthy;
+stuck >0 across ticks = recovery failing, the pre-DMARST mode) and new
+`adc_recovery_count` increments once when an attempt holds for a full tick
+(OVR still clear), at which point wedge_count zeroes. `adc-live query`
+prints both. NOTE: the extra BSS word shifted symbol addresses by 4 vs the
+injected build — query the currently running board with
+`--elf shellcode.elf.running-bak` until the new shellcode is injected.

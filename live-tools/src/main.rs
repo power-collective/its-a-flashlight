@@ -176,6 +176,10 @@ fn query(tgt: &mut Target, syms: &Symbols) -> Result<()> {
     if let Ok(addr) = syms.get("adc_wedge_count") {
         println!("adc_wedge_count:  {}", tgt.read_u32(addr)?);
     }
+    // Present only in builds that split attempts from successful recoveries
+    if let Ok(addr) = syms.get("adc_recovery_count") {
+        println!("adc_recoveries:   {}", tgt.read_u32(addr)?);
+    }
     // Liveness hint: in normal operation the core runs (not halted/faulted).
     println!(
         "core:             {}",
