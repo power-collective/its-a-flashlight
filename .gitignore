@@ -2,9 +2,13 @@
 __pycache__/
 *.pyc
 
-# Generated shellcode artifacts
+# Generated shellcode artifacts (reproduced from configs/ via the Makefile)
 shellcode.bin
 shellcode.elf
+shellcode.c
+shellcode.ld
+shellcode_config.h
+shellcode.elf.running-bak
 build/
 
 # Rust build output
