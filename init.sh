@@ -9,8 +9,8 @@
 
 set -e
 
-SWCLK="${SWCLK:-B0}"
-SWDIO="${SWDIO:-B1}"
+SWCLK="${SWCLK:-A0}"
+SWDIO="${SWDIO:-A1}"
 
 glasgow safe || true
 date
